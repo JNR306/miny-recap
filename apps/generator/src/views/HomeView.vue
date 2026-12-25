@@ -97,6 +97,11 @@ async function handleDirectoryChange(source: FolderType, event: Event) {
     <section class="content">
       <h1>Select data folders</h1>
 
+      <p class="privacy-note">
+        Your data stays on your computer. All selected files are processed and analysed locally
+        in your browser. Nothing is uploaded to a server.
+      </p>
+
       <input
         ref="statisticsInput"
         class="directory-input"
@@ -168,46 +173,6 @@ async function handleDirectoryChange(source: FolderType, event: Event) {
         <Container variant="light" class="source-panel">
           <div class="source-details">
             <div class="source-heading">
-              <span class="source-name">Server logs</span>
-              <span class="optional-label">Optional</span>
-            </div>
-
-            <div class="source-path">
-              <code>logs/</code>
-            </div>
-
-            <p v-if="validating.logs" class="validation-progress" aria-live="polite">
-              Checking folder structure and log files...
-            </p>
-
-            <p v-else-if="validationSummaries.logs" class="selected">
-              {{ validationSummaries.logs }}
-            </p>
-
-            <p v-if="warnings.logs" class="validation-warning" role="status">
-              {{ warnings.logs }}
-            </p>
-
-            <p v-if="errors.logs" class="error" role="alert">
-              {{ errors.logs }}
-            </p>
-          </div>
-
-          <Button
-            type="button"
-            class="select-button"
-            :disabled="validating.logs"
-            @click="openDirectoryPicker('logs')"
-          >
-            Select folder
-          </Button>
-        </Container>
-
-        <Divider class="source-divider" />
-
-        <Container variant="light" class="source-panel">
-          <div class="source-details">
-            <div class="source-heading">
               <span class="source-name">Advancements</span>
               <span class="optional-label">Optional</span>
             </div>
@@ -243,6 +208,46 @@ async function handleDirectoryChange(source: FolderType, event: Event) {
             class="select-button"
             :disabled="validating.advancements"
             @click="openDirectoryPicker('advancements')"
+          >
+            Select folder
+          </Button>
+        </Container>
+
+        <Divider class="source-divider" />
+
+        <Container variant="light" class="source-panel">
+          <div class="source-details">
+            <div class="source-heading">
+              <span class="source-name">Server logs</span>
+              <span class="optional-label">Optional</span>
+            </div>
+
+            <div class="source-path">
+              <code>logs/</code>
+            </div>
+
+            <p v-if="validating.logs" class="validation-progress" aria-live="polite">
+              Checking folder structure and log files...
+            </p>
+
+            <p v-else-if="validationSummaries.logs" class="selected">
+              {{ validationSummaries.logs }}
+            </p>
+
+            <p v-if="warnings.logs" class="validation-warning" role="status">
+              {{ warnings.logs }}
+            </p>
+
+            <p v-if="errors.logs" class="error" role="alert">
+              {{ errors.logs }}
+            </p>
+          </div>
+
+          <Button
+            type="button"
+            class="select-button"
+            :disabled="validating.logs"
+            @click="openDirectoryPicker('logs')"
           >
             Select folder
           </Button>
