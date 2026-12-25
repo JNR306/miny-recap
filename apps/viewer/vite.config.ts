@@ -6,8 +6,12 @@ import vueDevTools from 'vite-plugin-vue-devtools'
 
 export default defineConfig({
   base: process.env.GITHUB_ACTIONS === 'true'
-    ? '/miny-recap/viewer/'
+    ? '/miny-recap/'
     : '/',
+  server: {
+    port: 5174,
+    strictPort: true,
+  },
   plugins: [
     vue(),
     vueDevTools(),

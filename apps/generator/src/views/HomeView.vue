@@ -4,7 +4,14 @@ import { Button } from '@oreui-web/vue/button'
 import { Container } from '@oreui-web/vue/container'
 
 import {
+  createPlayerRecapUrl,
+  encodePlayerRecap,
+} from '../../../../packages/encoding/src'
+import type { StoredPlayerPageData } from '../../../../packages/schemas/src/pages'
+
+import {
   completePlayerMatching,
+  getImportPageData,
   importMinecraftData,
   type LocalImportSummary,
   type PreparedImportResult,
@@ -61,6 +68,18 @@ const importResult = ref<LocalImportSummary | null>(null)
 const pendingMatch = ref<PreparedImportResult | null>(null)
 const playerNameAssignments = ref<Record<string, string>>({})
 
+interface RecapLink {
+  playerKey: string
+  name: string
+  uuid: string | null
+  url: string
+}
+
+const recapLinks = ref<RecapLink[]>([])
+const generatingRecapLinks = ref(false)
+const recapLinkError = ref('')
+const copiedRecapKey = ref<string | null>(null)
+
 const canCompletePlayerMatching = computed(() => {
   if (!pendingMatch.value || matchingPlayers.value) return false
 
@@ -85,6 +104,10 @@ function clearImportState() {
   importResult.value = null
   pendingMatch.value = null
   playerNameAssignments.value = {}
+  recapLinks.value = []
+  generatingRecapLinks.value = false
+  recapLinkError.value = ''
+  copiedRecapKey.value = null
 }
 
 function openDirectoryPicker(source: FolderType) {
@@ -141,6 +164,89 @@ async function handleDirectoryChange(source: FolderType, event: Event) {
   }
 }
 
+function getViewerBaseUrl(): string {
+  const configuredViewerUrl = import.meta.env.VITE_RECAP_VIEWER_URL
+
+  if (configuredViewerUrl?.trim()) {
+    return new URL(configuredViewerUrl, window.location.origin).toString()
+  }
+
+  if (import.meta.env.DEV) {
+    return new URL(
+      `${window.location.protocol}//${window.location.hostname}:5174/`,
+    ).toString()
+  }
+
+  const viewerPath = import.meta.env.BASE_URL.replace(/generator\/?$/, '')
+  return new URL(viewerPath || '/', window.location.origin).toString()
+}
+
+async function generateRecapLinks(importId: string) {
+  generatingRecapLinks.value = true
+  recapLinkError.value = ''
+  recapLinks.value = []
+  copiedRecapKey.value = null
+
+  try {
+    const pageRecords = await getImportPageData(importId)
+    const groupedPages = new Map<string, StoredPlayerPageData[]>()
+
+    for (const page of pageRecords) {
+      const playerPages = groupedPages.get(page.playerKey) ?? []
+      playerPages.push(page)
+      groupedPages.set(page.playerKey, playerPages)
+    }
+
+    if (groupedPages.size === 0) {
+      throw new Error('No player page data was found for this import.')
+    }
+
+    const viewerBaseUrl = getViewerBaseUrl()
+    const generatedLinks: RecapLink[] = []
+
+    for (const [playerKey, pages] of groupedPages) {
+      const overviewPage = pages.find((page) => page.pageType === 'player-overview')
+
+      if (!overviewPage || overviewPage.pageType !== 'player-overview') {
+        throw new Error(`The overview page for ${playerKey} is missing.`)
+      }
+
+      const payload = await encodePlayerRecap(pages)
+
+      generatedLinks.push({
+        playerKey,
+        name: overviewPage.data.player.name || overviewPage.data.player.uuid || 'Unknown player',
+        uuid: overviewPage.data.player.uuid,
+        url: createPlayerRecapUrl(payload, viewerBaseUrl),
+      })
+    }
+
+    if (generatedLinks.length !== importResult.value?.pagePlayerCount) {
+      throw new Error(
+        `Generated ${generatedLinks.length} recap links for ${importResult.value?.pagePlayerCount ?? 0} player identities.`,
+      )
+    }
+
+    recapLinks.value = generatedLinks.sort((a, b) => a.name.localeCompare(b.name))
+  } catch (error) {
+    recapLinkError.value = error instanceof Error
+      ? error.message
+      : 'The recap links could not be generated.'
+  } finally {
+    generatingRecapLinks.value = false
+  }
+}
+
+async function copyRecapLink(recap: RecapLink) {
+  try {
+    await navigator.clipboard.writeText(recap.url)
+    copiedRecapKey.value = recap.playerKey
+  } catch {
+    recapLinkError.value =
+      'The link could not be copied automatically. Open the recap and copy its address from the browser.'
+  }
+}
+
 async function finishPlayerMatching() {
   if (!pendingMatch.value || !canCompletePlayerMatching.value) return
 
@@ -150,7 +256,7 @@ async function finishPlayerMatching() {
   importProgress.value = 'Generating player pages...'
 
   try {
-    importResult.value = await completePlayerMatching(
+    const completedImport = await completePlayerMatching(
       pendingMatch.value.summary.importId,
       playerNameAssignments.value,
       (progress) => {
@@ -158,8 +264,11 @@ async function finishPlayerMatching() {
       },
     )
 
+    importResult.value = completedImport
     pendingMatch.value = null
     playerNameAssignments.value = {}
+    importProgress.value = 'Creating compressed recap links...'
+    await generateRecapLinks(completedImport.importId)
     importProgress.value = ''
   } catch (error) {
     importProgress.value = ''
@@ -532,6 +641,51 @@ async function startImport() {
         {{ importResult.pagePlayerCount.toLocaleString() }} player identities.
       </p>
 
+      <section v-if="importResult" class="recap-results">
+        <h2>Generated player recaps</h2>
+        <p class="recap-results-description">
+          Each link contains the complete overview, statistics, activity and achievements data for
+          one player. The links are self-contained and can be opened without access to this import.
+        </p>
+
+        <p v-if="generatingRecapLinks" class="validation-progress" role="status">
+          Compressing player data and creating recap links...
+        </p>
+
+        <p v-if="recapLinkError" class="error" role="alert">
+          {{ recapLinkError }}
+        </p>
+
+        <div v-if="recapLinks.length > 0" class="recap-link-list">
+          <div v-for="recap in recapLinks" :key="recap.playerKey" class="recap-link-row">
+            <div class="recap-player-details">
+              <strong>{{ recap.name }}</strong>
+              <code v-if="recap.uuid">{{ recap.uuid }}</code>
+              <span v-else>Log-only identity</span>
+            </div>
+
+            <div class="recap-link-actions">
+              <a
+                class="open-recap-link"
+                :href="recap.url"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Open recap
+              </a>
+              <Button
+                type="button"
+                color="secondary"
+                class="copy-recap-button"
+                @click="copyRecapLink(recap)"
+              >
+                {{ copiedRecapKey === recap.playerKey ? 'Copied' : 'Copy link' }}
+              </Button>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <p v-if="importError" class="error" role="alert">
         {{ importError }}
       </p>
@@ -640,4 +794,74 @@ async function startImport() {
     max-width: none;
   }
 }
+
+.recap-results {
+  margin-top: 28px;
+  width: 100%;
+}
+
+.recap-results h2 {
+  margin-bottom: 8px;
+}
+
+.recap-results-description {
+  margin-bottom: 16px;
+  font-size: 0.92rem;
+  opacity: 0.82;
+}
+
+.recap-link-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.recap-link-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px;
+  border: 2px solid var(--color-border, #777);
+  border-radius: 6px;
+}
+
+.recap-player-details {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 3px;
+}
+
+.recap-player-details code,
+.recap-player-details span {
+  overflow-wrap: anywhere;
+  font-size: 0.82rem;
+  opacity: 0.75;
+}
+
+.recap-link-actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 10px;
+}
+
+.open-recap-link {
+  font-weight: 600;
+  text-decoration: underline;
+}
+
+@media (max-width: 640px) {
+  .recap-link-row {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .recap-link-actions {
+    justify-content: flex-start;
+  }
+}
+
 </style>
