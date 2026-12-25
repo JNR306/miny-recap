@@ -4,6 +4,10 @@ import { Button } from '@oreui-web/vue/button'
 import { Container } from '@oreui-web/vue/container'
 
 import {
+  importMinecraftData,
+  type LocalImportSummary,
+} from '../importer/local-database'
+import {
   validateAdvancementsDirectory,
   validateLogsDirectory,
   validateStatisticsDirectory,
@@ -46,6 +50,15 @@ const validating = ref<Record<FolderType, boolean>>({
 })
 
 const importing = ref(false)
+const importProgress = ref('')
+const importError = ref('')
+const importResult = ref<LocalImportSummary | null>(null)
+
+function clearImportState() {
+  importProgress.value = ''
+  importError.value = ''
+  importResult.value = null
+}
 
 function openDirectoryPicker(source: FolderType) {
   const inputs = {
@@ -62,6 +75,7 @@ function removeDirectory(source: FolderType) {
   validationSummaries.value[source] = ''
   errors.value[source] = ''
   warnings.value[source] = ''
+  clearImportState()
 }
 
 async function handleDirectoryChange(source: FolderType, event: Event) {
@@ -72,6 +86,7 @@ async function handleDirectoryChange(source: FolderType, event: Event) {
 
   if (files.length === 0) return
 
+  clearImportState()
   selectedDirectories.value[source] = []
   validationSummaries.value[source] = ''
   errors.value[source] = ''
@@ -99,17 +114,41 @@ async function handleDirectoryChange(source: FolderType, event: Event) {
   }
 }
 
-function startImport() {
+async function startImport() {
   if (
+    importing.value ||
     selectedDirectories.value.statistics.length === 0 ||
-    validating.value.statistics ||
-    validating.value.advancements ||
-    validating.value.logs
+    Object.values(validating.value).some(Boolean)
   ) {
     return
   }
 
   importing.value = true
+  importProgress.value = 'Preparing the local database...'
+  importError.value = ''
+  importResult.value = null
+
+  try {
+    importResult.value = await importMinecraftData(
+      {
+        statistics: selectedDirectories.value.statistics,
+        advancements: selectedDirectories.value.advancements,
+        logs: selectedDirectories.value.logs,
+      },
+      (progress) => {
+        importProgress.value = progress.message
+      },
+    )
+    importProgress.value = ''
+  } catch (error) {
+    importProgress.value = ''
+    importError.value =
+      error instanceof Error
+        ? error.message
+        : 'The data could not be imported. Please check the selected folders and try again.'
+  } finally {
+    importing.value = false
+  }
 }
 </script>
 
@@ -183,7 +222,7 @@ function startImport() {
             <Button
               type="button"
               class="select-button"
-              :disabled="validating.statistics"
+              :disabled="validating.statistics || importing"
               @click="openDirectoryPicker('statistics')"
             >
               {{ selectedDirectories.statistics.length > 0 ? 'Change folder' : 'Select folder' }}
@@ -194,6 +233,7 @@ function startImport() {
               type="button"
               color="secondary"
               class="remove-button"
+              :disabled="importing"
               @click="removeDirectory('statistics')"
             >
               Remove folder
@@ -238,7 +278,7 @@ function startImport() {
             <Button
               type="button"
               class="select-button"
-              :disabled="validating.advancements"
+              :disabled="validating.advancements || importing"
               @click="openDirectoryPicker('advancements')"
             >
               {{ selectedDirectories.advancements.length > 0 ? 'Change folder' : 'Select folder' }}
@@ -249,6 +289,7 @@ function startImport() {
               type="button"
               color="secondary"
               class="remove-button"
+              :disabled="importing"
               @click="removeDirectory('advancements')"
             >
               Remove folder
@@ -288,7 +329,7 @@ function startImport() {
             <Button
               type="button"
               class="select-button"
-              :disabled="validating.logs"
+              :disabled="validating.logs || importing"
               @click="openDirectoryPicker('logs')"
             >
               {{ selectedDirectories.logs.length > 0 ? 'Change folder' : 'Select folder' }}
@@ -299,6 +340,7 @@ function startImport() {
               type="button"
               color="secondary"
               class="remove-button"
+              :disabled="importing"
               @click="removeDirectory('logs')"
             >
               Remove folder
@@ -307,11 +349,28 @@ function startImport() {
         </Container>
       </Container>
 
+      <p v-if="importProgress" class="validation-progress" role="status" aria-live="polite">
+        {{ importProgress }}
+      </p>
+
+      <p v-if="importResult" class="selected" role="status">
+        Import complete. Stored {{ importResult.playerCount.toLocaleString() }} players,
+        {{ importResult.statisticsEntries.toLocaleString() }} statistic entries,
+        {{ importResult.advancementEntries.toLocaleString() }} advancement and recipe entries,
+        and {{ importResult.logEntries.toLocaleString() }} log entries in local storage.
+      </p>
+
+      <p v-if="importError" class="error" role="alert">
+        {{ importError }}
+      </p>
+
       <div class="import-actions">
         <Button
           type="button"
           class="import-button"
           :disabled="
+            importing ||
+            importResult !== null ||
             selectedDirectories.statistics.length === 0 ||
             validating.statistics ||
             validating.advancements ||
@@ -320,7 +379,7 @@ function startImport() {
           :loading="importing"
           @click="startImport"
         >
-          Import &amp; Analyse
+          {{ importResult ? 'Imported' : 'Import & Analyse' }}
         </Button>
       </div>
     </section>
