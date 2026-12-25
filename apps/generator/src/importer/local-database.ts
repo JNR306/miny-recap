@@ -51,6 +51,7 @@ export interface PlayerRecord {
   id: string
   importId: string
   uuid: string
+  playerName: string | null
   statisticsFiles: number
   advancementFiles: number
 }
@@ -102,8 +103,21 @@ export interface LogEventRecord {
 export interface StoredImportSummary extends LocalImportSummary {
   createdAt: number
   completedAt: number | null
-  status: 'importing' | 'complete'
+  status: 'importing' | 'matching' | 'complete'
 }
+
+export interface UnmatchedPlayerIdentity {
+  uuid: string
+  suggestedNames: string[]
+}
+
+export interface PreparedImportResult {
+  summary: LocalImportSummary
+  unmatchedPlayers: UnmatchedPlayerIdentity[]
+  availablePlayerNames: string[]
+}
+
+export type PlayerNameAssignments = Record<string, string>
 
 type ImportRecord = StoredImportSummary
 
@@ -443,6 +457,7 @@ function createPlayerRecord(
       id: createId(importId, uuid),
       importId,
       uuid,
+      playerName: null,
       statisticsFiles: 0,
       advancementFiles: 0,
     }
@@ -679,10 +694,10 @@ function getPlayerEvent(message: string): {
   eventType: 'join' | 'leave' | null
 } {
   const joinPatterns = [
-    /(?:System chat:\s*)?([A-Za-z0-9_]{1,16}) joined the game/i,
-    /([A-Za-z0-9_]{1,16}) joined server/i,
-    /\[connected player\]\s*([A-Za-z0-9_]{1,16}).*has connected/i,
-    /\[([A-Za-z0-9_]{1,16})\]\s*<->\s*InitialHandler has connected/i,
+    /(?:System chat:\s*)?([A-Za-z0-9_.]{1,32}) joined the game/i,
+    /([A-Za-z0-9_.]{1,32}) joined server/i,
+    /\[connected player\]\s*([A-Za-z0-9_.]{1,32}).*has connected/i,
+    /\[([A-Za-z0-9_.]{1,32})\]\s*<->\s*InitialHandler has connected/i,
   ]
 
   for (const pattern of joinPatterns) {
@@ -697,10 +712,10 @@ function getPlayerEvent(message: string): {
   }
 
   const leavePatterns = [
-    /(?:System chat:\s*)?([A-Za-z0-9_]{1,16}) left the game/i,
-    /\[connected player\]\s*([A-Za-z0-9_]{1,16}).*has disconnected/i,
-    /\[([A-Za-z0-9_]{1,16})\]\s*disconnected with:/i,
-    /([A-Za-z0-9_]{1,16}) disconnected from server/i,
+    /(?:System chat:\s*)?([A-Za-z0-9_.]{1,32}) left the game/i,
+    /\[connected player\]\s*([A-Za-z0-9_.]{1,32}).*has disconnected/i,
+    /\[([A-Za-z0-9_.]{1,32})\]\s*disconnected with:/i,
+    /([A-Za-z0-9_.]{1,32}) disconnected from server/i,
   ]
 
   for (const pattern of leavePatterns) {
@@ -906,25 +921,83 @@ async function* readLines(
   }
 }
 
+function normalizePlayerName(name: string): string {
+  return name.trim().toLocaleLowerCase('en-US')
+}
+
+function getLogUuidNamePair(message: string): { uuid: string; name: string } | null {
+  const uuidPattern =
+    '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})'
+
+  const patterns = [
+    new RegExp(
+      `UUID of player\\s+([A-Za-z0-9_]{1,16})\\s+is\\s+${uuidPattern}`,
+      'i',
+    ),
+    new RegExp(
+      `Floodgate player logged in as\\s+(.+?)\\s+joined\\s+\\(UUID:\\s*${uuidPattern}\\)`,
+      'i',
+    ),
+  ]
+
+  for (const pattern of patterns) {
+    const match = message.match(pattern)
+    const name = match?.[1]?.trim()
+    const uuid = match?.[2]
+
+    if (name && uuid && name.length <= 32) {
+      return {
+        name,
+        uuid: uuid.toLowerCase(),
+      }
+    }
+  }
+
+  return null
+}
+
+function addUuidNameObservation(
+  uuidToNames: Map<string, Map<string, string>>,
+  nameToUuids: Map<string, Set<string>>,
+  uuid: string,
+  name: string,
+): void {
+  const normalizedName = normalizePlayerName(name)
+  if (!normalizedName) return
+
+  const names = uuidToNames.get(uuid) ?? new Map<string, string>()
+  names.set(normalizedName, name.trim())
+  uuidToNames.set(uuid, names)
+
+  const uuids = nameToUuids.get(normalizedName) ?? new Set<string>()
+  uuids.add(uuid)
+  nameToUuids.set(normalizedName, uuids)
+}
+
 function createPageIdentities(
   players: PlayerRecord[],
-  events: SessionEventInput[],
+  events: LogEventRecord[],
 ): PlayerPageIdentity[] {
   const identities = new Map<string, PlayerPageIdentity>()
+  const matchedNameKeys = new Set<string>()
 
   for (const player of players) {
+    const name = player.playerName?.trim() || null
+
     identities.set(`uuid:${player.uuid}`, {
       key: `uuid:${player.uuid}`,
       uuid: player.uuid,
-      name: null,
+      name,
     })
+
+    if (name) matchedNameKeys.add(normalizePlayerName(name))
   }
 
   for (const event of events) {
-    const playerKey = event.player.toLowerCase()
+    const playerKey = normalizePlayerName(event.player)
     const identityKey = `name:${playerKey}`
 
-    if (!identities.has(identityKey)) {
+    if (!matchedNameKeys.has(playerKey) && !identities.has(identityKey)) {
       identities.set(identityKey, {
         key: identityKey,
         uuid: null,
@@ -934,6 +1007,39 @@ function createPageIdentities(
   }
 
   return [...identities.values()]
+}
+
+async function getRecordsByIndex<T>(
+  database: IDBDatabase,
+  storeName: StoreName,
+  indexName: string,
+  query: IDBValidKey | IDBKeyRange,
+): Promise<T[]> {
+  const transaction = database.transaction(storeName, 'readonly')
+  const completed = transactionDone(transaction)
+  const request = transaction.objectStore(storeName).index(indexName).getAll(query)
+  const records = await requestResult<T[]>(request)
+  await completed
+  return records
+}
+
+function createUniqueAutomaticMatches(
+  players: PlayerRecord[],
+  uuidToNames: Map<string, Map<string, string>>,
+  nameToUuids: Map<string, Set<string>>,
+): void {
+  for (const player of players) {
+    const observedNames = uuidToNames.get(player.uuid)
+    if (!observedNames || observedNames.size !== 1) continue
+
+    const [normalizedName, displayName] = [...observedNames.entries()][0]!
+    const observedUuids = nameToUuids.get(normalizedName)
+
+    // Only assign names that identify exactly one UUID in the imported logs.
+    if (observedUuids?.size === 1 && observedUuids.has(player.uuid)) {
+      player.playerName = displayName
+    }
+  }
 }
 
 async function shiftEstimatedLogTimestamps(
@@ -980,7 +1086,7 @@ async function shiftEstimatedLogTimestamps(
 export async function importMinecraftData(
   selection: ImportSelection,
   onProgress?: (progress: ImportProgress) => void,
-): Promise<LocalImportSummary> {
+): Promise<PreparedImportResult> {
   if (selection.statistics.length === 0) {
     throw new Error('Select a valid Statistics folder before importing.')
   }
@@ -1024,6 +1130,9 @@ export async function importMinecraftData(
   let completedFiles = 0
 
   const sessionEvents: SessionEventInput[] = []
+  const uuidToNames = new Map<string, Map<string, string>>()
+  const nameToUuids = new Map<string, Set<string>>()
+  const observedPlayerNames = new Map<string, string>()
   let sessionEventOrder = 0
 
   const report = (message: string) => {
@@ -1206,6 +1315,27 @@ export async function importMinecraftData(
           String(lineNumber),
         )
 
+        const uuidNamePair = getLogUuidNamePair(parsed.message)
+        if (uuidNamePair) {
+          addUuidNameObservation(
+            uuidToNames,
+            nameToUuids,
+            uuidNamePair.uuid,
+            uuidNamePair.name,
+          )
+          observedPlayerNames.set(
+            normalizePlayerName(uuidNamePair.name),
+            uuidNamePair.name,
+          )
+        }
+
+        if (parsed.player) {
+          observedPlayerNames.set(
+            normalizePlayerName(parsed.player),
+            parsed.player,
+          )
+        }
+
         if (parsed.player && parsed.eventType) {
           const sessionEvent: SessionEventInput = {
             id: logId,
@@ -1300,41 +1430,33 @@ export async function importMinecraftData(
       )
     }
 
-    await writeBatch(database, 'players', [...players.values()])
+    const playerRecords = [...players.values()]
+    createUniqueAutomaticMatches(playerRecords, uuidToNames, nameToUuids)
+    await writeBatch(database, 'players', playerRecords)
 
-    const pageIdentities = createPageIdentities(
-      [...players.values()],
-      sessionEvents,
-    )
-
-    report(
-      `Generating page data for ${pageIdentities.length} player identities...`,
-    )
-
-    const pageRecords = await generatePlayerPageData(
-      database,
-      importId,
-      pageIdentities,
-      (completed, total, identity) => {
-        report(
-          `Generating pages for ${identity.name ?? identity.uuid}: ${completed} of ${total} identities completed.`,
-        )
-      },
-    )
-
-    for (let offset = 0; offset < pageRecords.length; offset += BATCH_SIZE) {
-      await writeBatch(
-        database,
-        'pageData',
-        pageRecords.slice(offset, offset + BATCH_SIZE),
+    const availablePlayerNames = [...observedPlayerNames.entries()]
+      .filter(([normalizedName]) =>
+        !playerRecords.some(
+          (player) =>
+            player.playerName &&
+            normalizePlayerName(player.playerName) === normalizedName,
+        ),
       )
-    }
+      .map(([, displayName]) => displayName)
+      .sort((a, b) => a.localeCompare(b))
+
+    const unmatchedPlayers: UnmatchedPlayerIdentity[] = playerRecords
+      .filter((player) => !player.playerName)
+      .map((player) => ({
+        uuid: player.uuid,
+        suggestedNames: availablePlayerNames,
+      }))
 
     const summary: LocalImportSummary = {
       importId,
-      playerCount: players.size,
-      pagePlayerCount: pageIdentities.length,
-      generatedPageCount: pageRecords.length,
+      playerCount: playerRecords.length,
+      pagePlayerCount: 0,
+      generatedPageCount: 0,
       statisticsEntries,
       advancementEntries,
       advancementCriteria,
@@ -1348,7 +1470,149 @@ export async function importMinecraftData(
       sourceFiles,
     }
 
-    // The import is only marked complete after all page data is stored.
+    // Keep the import pending until all remaining UUIDs have a confirmed name
+    // and the player page datasets have been generated.
+    await writeBatch(database, 'imports', [
+      {
+        ...summary,
+        createdAt: manifest.createdAt,
+        completedAt: null,
+        status: 'matching',
+      } satisfies ImportRecord,
+    ])
+
+    report(
+      unmatchedPlayers.length > 0
+        ? `Found ${unmatchedPlayers.length} player UUIDs that need a name assignment.`
+        : 'Player names were matched locally. Preparing page analysis...',
+    )
+
+    return {
+      summary,
+      unmatchedPlayers,
+      availablePlayerNames,
+    }
+  } catch (error) {
+    try {
+      await removePartialImport(database, importId)
+    } catch {
+      // Preserve the original import error if cleanup also fails.
+    }
+
+    throw error
+  } finally {
+    database.close()
+  }
+}
+
+export async function completePlayerMatching(
+  importId: string,
+  assignments: PlayerNameAssignments,
+  onProgress?: (progress: ImportProgress) => void,
+): Promise<LocalImportSummary> {
+  const database = await openDatabase()
+
+  try {
+    const importTransaction = database.transaction('imports', 'readonly')
+    const importCompleted = transactionDone(importTransaction)
+    const importRequest = importTransaction.objectStore('imports').get(importId)
+    const manifest = await requestResult<ImportRecord | undefined>(importRequest)
+    await importCompleted
+
+    if (!manifest || manifest.status === 'complete') {
+      throw new Error('The pending import could not be found or is already complete.')
+    }
+
+    const players = await getRecordsByIndex<PlayerRecord>(
+      database,
+      'players',
+      'byImportId',
+      importId,
+    )
+
+    if (players.length === 0) {
+      throw new Error('No UUID-based players were found for this import.')
+    }
+
+    const resolvedPlayers = players.map((player) => {
+      const assignedName = assignments[player.uuid]
+      const playerName = assignedName?.trim() || player.playerName?.trim() || ''
+
+      if (!playerName) {
+        throw new Error(`Please assign a player name to UUID ${player.uuid}.`)
+      }
+
+      if (playerName.length > 32) {
+        throw new Error(`The player name for UUID ${player.uuid} is too long.`)
+      }
+
+      return {
+        ...player,
+        playerName,
+      }
+    })
+
+    const nameOwners = new Map<string, string>()
+    for (const player of resolvedPlayers) {
+      const normalizedName = normalizePlayerName(player.playerName!)
+      const existingUuid = nameOwners.get(normalizedName)
+
+      if (existingUuid && existingUuid !== player.uuid) {
+        throw new Error(
+          `The name "${player.playerName}" is assigned to more than one UUID. Each UUID must have a unique player name.`,
+        )
+      }
+
+      nameOwners.set(normalizedName, player.uuid)
+    }
+
+    await writeBatch(database, 'players', resolvedPlayers)
+
+    const logEvents = await getRecordsByIndex<LogEventRecord>(
+      database,
+      'logEvents',
+      'byImportId',
+      importId,
+    )
+
+    const pageIdentities = createPageIdentities(resolvedPlayers, logEvents)
+    const totalFiles = manifest.sourceFiles
+
+    onProgress?.({
+      message: `Generating page data for ${pageIdentities.length} player identities...`,
+      processedRecords: 0,
+      totalFiles,
+      completedFiles: totalFiles,
+    })
+
+    const pageRecords = await generatePlayerPageData(
+      database,
+      importId,
+      pageIdentities,
+      (completed, total, identity) => {
+        onProgress?.({
+          message: `Generating pages for ${identity.name ?? identity.uuid}: ${completed} of ${total} identities completed.`,
+          processedRecords: completed,
+          totalFiles: total,
+          completedFiles: completed,
+        })
+      },
+    )
+
+    for (let offset = 0; offset < pageRecords.length; offset += BATCH_SIZE) {
+      await writeBatch(
+        database,
+        'pageData',
+        pageRecords.slice(offset, offset + BATCH_SIZE),
+      )
+    }
+
+    const summary: LocalImportSummary = {
+      ...manifest,
+      pagePlayerCount: pageIdentities.length,
+      generatedPageCount: pageRecords.length,
+    }
+
     await writeBatch(database, 'imports', [
       {
         ...summary,
@@ -1358,19 +1622,14 @@ export async function importMinecraftData(
       } satisfies ImportRecord,
     ])
 
-    report(
-      `Import completed. Generated ${pageRecords.length.toLocaleString()} page datasets for ${pageIdentities.length.toLocaleString()} player identities.`,
-    )
+    onProgress?.({
+      message: `Analysis complete. Generated ${pageRecords.length.toLocaleString()} page datasets for ${pageIdentities.length.toLocaleString()} player identities.`,
+      processedRecords: pageIdentities.length,
+      totalFiles: pageIdentities.length,
+      completedFiles: pageIdentities.length,
+    })
 
     return summary
-  } catch (error) {
-    try {
-      await removePartialImport(database, importId)
-    } catch {
-      // Preserve the original import error if cleanup also fails.
-    }
-
-    throw error
   } finally {
     database.close()
   }

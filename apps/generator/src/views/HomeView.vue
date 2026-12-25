@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { Button } from '@oreui-web/vue/button'
 import { Container } from '@oreui-web/vue/container'
 
 import {
+  completePlayerMatching,
   importMinecraftData,
   type LocalImportSummary,
+  type PreparedImportResult,
 } from '../importer/local-database'
 
 import {
@@ -51,14 +53,38 @@ const validating = ref<Record<FolderType, boolean>>({
 })
 
 const importing = ref(false)
+const matchingPlayers = ref(false)
 const importProgress = ref('')
 const importError = ref('')
+const matchError = ref('')
 const importResult = ref<LocalImportSummary | null>(null)
+const pendingMatch = ref<PreparedImportResult | null>(null)
+const playerNameAssignments = ref<Record<string, string>>({})
+
+const canCompletePlayerMatching = computed(() => {
+  if (!pendingMatch.value || matchingPlayers.value) return false
+
+  const assignedNames = new Set<string>()
+
+  for (const player of pendingMatch.value.unmatchedPlayers) {
+    const name = playerNameAssignments.value[player.uuid]?.trim()
+    if (!name || name.length > 32) return false
+
+    const normalizedName = name.toLocaleLowerCase('en-US')
+    if (assignedNames.has(normalizedName)) return false
+    assignedNames.add(normalizedName)
+  }
+
+  return true
+})
 
 function clearImportState() {
   importProgress.value = ''
   importError.value = ''
+  matchError.value = ''
   importResult.value = null
+  pendingMatch.value = null
+  playerNameAssignments.value = {}
 }
 
 function openDirectoryPicker(source: FolderType) {
@@ -115,6 +141,37 @@ async function handleDirectoryChange(source: FolderType, event: Event) {
   }
 }
 
+async function finishPlayerMatching() {
+  if (!pendingMatch.value || !canCompletePlayerMatching.value) return
+
+  matchingPlayers.value = true
+  matchError.value = ''
+  importError.value = ''
+  importProgress.value = 'Generating player pages...'
+
+  try {
+    importResult.value = await completePlayerMatching(
+      pendingMatch.value.summary.importId,
+      playerNameAssignments.value,
+      (progress) => {
+        importProgress.value = progress.message
+      },
+    )
+
+    pendingMatch.value = null
+    playerNameAssignments.value = {}
+    importProgress.value = ''
+  } catch (error) {
+    importProgress.value = ''
+    matchError.value =
+      error instanceof Error
+        ? error.message
+        : 'Player matching or page analysis failed. Please try again.'
+  } finally {
+    matchingPlayers.value = false
+  }
+}
+
 async function startImport() {
   if (
     importing.value ||
@@ -127,10 +184,13 @@ async function startImport() {
   importing.value = true
   importProgress.value = 'Preparing the local database...'
   importError.value = ''
+  matchError.value = ''
   importResult.value = null
+  pendingMatch.value = null
+  playerNameAssignments.value = {}
 
   try {
-    importResult.value = await importMinecraftData(
+    const preparedImport = await importMinecraftData(
       {
         statistics: selectedDirectories.value.statistics,
         advancements: selectedDirectories.value.advancements,
@@ -141,14 +201,27 @@ async function startImport() {
       },
     )
 
-    importProgress.value = ''
-  } catch (error) {
+    pendingMatch.value = preparedImport
+    playerNameAssignments.value = Object.fromEntries(
+      preparedImport.unmatchedPlayers.map((player) => [player.uuid, '']),
+    )
     importProgress.value = ''
 
-    importError.value =
+    if (preparedImport.unmatchedPlayers.length === 0) {
+      await finishPlayerMatching()
+    }
+  } catch (error) {
+    importProgress.value = ''
+    const message =
       error instanceof Error
         ? error.message
         : 'The data could not be imported. Please check the selected folders and try again.'
+
+    if (pendingMatch.value) {
+      matchError.value = message
+    } else {
+      importError.value = message
+    }
   } finally {
     importing.value = false
   }
@@ -157,7 +230,97 @@ async function startImport() {
 
 <template>
   <main class="page">
-    <section class="content">
+    <section v-if="pendingMatch" class="content matching-content">
+      <h1>Match player identities</h1>
+
+      <p class="privacy-note">
+        Matching is performed locally using the selected Minecraft data. No files or player names
+        are uploaded. Names found in the logs are offered as suggestions; you can also enter a name
+        manually.
+      </p>
+
+      <p class="matching-summary">
+        {{
+          pendingMatch.summary.playerCount - pendingMatch.unmatchedPlayers.length
+        }} players were matched automatically.
+        <template v-if="pendingMatch.unmatchedPlayers.length > 0">
+          {{ pendingMatch.unmatchedPlayers.length }} UUID-based
+          {{ pendingMatch.unmatchedPlayers.length === 1 ? 'player still needs' : 'players still need' }}
+          a name assignment before analysis can continue.
+        </template>
+        <template v-else>
+          All player UUIDs have been matched. Continue to generate the player pages.
+        </template>
+      </p>
+
+      <Container variant="dark" class="matching-panel">
+        <Container
+          v-for="player in pendingMatch.unmatchedPlayers"
+          :key="player.uuid"
+          variant="light"
+          class="player-match-row"
+        >
+          <div class="player-match-details">
+            <span class="player-match-label">Player UUID</span>
+            <code>{{ player.uuid }}</code>
+          </div>
+
+          <div class="player-match-input">
+            <label :for="`player-name-${player.uuid}`">Player name</label>
+            <input
+              :id="`player-name-${player.uuid}`"
+              v-model="playerNameAssignments[player.uuid]"
+              class="player-name-input"
+              type="text"
+              maxlength="32"
+              list="detected-player-names"
+              autocomplete="off"
+              placeholder="Select a detected name or enter one"
+            />
+          </div>
+        </Container>
+      </Container>
+
+      <datalist id="detected-player-names">
+        <option
+          v-for="name in pendingMatch.availablePlayerNames"
+          :key="name.toLocaleLowerCase('en-US')"
+          :value="name"
+        />
+      </datalist>
+
+      <p v-if="pendingMatch.availablePlayerNames.length > 0" class="matching-hint">
+        {{ pendingMatch.availablePlayerNames.length }} distinct player names were found in the
+        selected logs. Start typing to choose one, or enter a name that does not appear there.
+      </p>
+      <p v-else class="matching-hint">
+        No player names could be extracted from the selected logs. Enter the names manually.
+      </p>
+      <p class="matching-hint">
+        Each UUID must have a different name. The same name cannot safely identify multiple UUIDs.
+      </p>
+
+      <p v-if="importProgress" class="validation-progress" role="status" aria-live="polite">
+        {{ importProgress }}
+      </p>
+      <p v-if="matchError" class="error" role="alert">
+        {{ matchError }}
+      </p>
+
+      <div class="import-actions">
+        <Button
+          type="button"
+          class="import-button"
+          :disabled="importing || !canCompletePlayerMatching"
+          :loading="matchingPlayers"
+          @click="finishPlayerMatching"
+        >
+          Continue to analysis
+        </Button>
+      </div>
+    </section>
+
+    <section v-else class="content">
       <h1>Select data folders</h1>
 
       <p class="privacy-note">
@@ -225,7 +388,7 @@ async function startImport() {
             <Button
               type="button"
               class="select-button"
-              :disabled="validating.statistics || importing"
+              :disabled="validating.statistics || importing || matchingPlayers"
               @click="openDirectoryPicker('statistics')"
             >
               {{ selectedDirectories.statistics.length > 0 ? 'Change folder' : 'Select folder' }}
@@ -236,7 +399,7 @@ async function startImport() {
               type="button"
               color="secondary"
               class="remove-button"
-              :disabled="importing"
+              :disabled="importing || matchingPlayers"
               @click="removeDirectory('statistics')"
             >
               Remove folder
@@ -281,7 +444,7 @@ async function startImport() {
             <Button
               type="button"
               class="select-button"
-              :disabled="validating.advancements || importing"
+              :disabled="validating.advancements || importing || matchingPlayers"
               @click="openDirectoryPicker('advancements')"
             >
               {{
@@ -296,7 +459,7 @@ async function startImport() {
               type="button"
               color="secondary"
               class="remove-button"
-              :disabled="importing"
+              :disabled="importing || matchingPlayers"
               @click="removeDirectory('advancements')"
             >
               Remove folder
@@ -336,7 +499,7 @@ async function startImport() {
             <Button
               type="button"
               class="select-button"
-              :disabled="validating.logs || importing"
+              :disabled="validating.logs || importing || matchingPlayers"
               @click="openDirectoryPicker('logs')"
             >
               {{ selectedDirectories.logs.length > 0 ? 'Change folder' : 'Select folder' }}
@@ -347,7 +510,7 @@ async function startImport() {
               type="button"
               color="secondary"
               class="remove-button"
-              :disabled="importing"
+              :disabled="importing || matchingPlayers"
               @click="removeDirectory('logs')"
             >
               Remove folder
@@ -361,10 +524,10 @@ async function startImport() {
       </p>
 
       <p v-if="importResult" class="selected" role="status">
-        Import complete. Stored {{ importResult.playerCount.toLocaleString() }} UUID-based
-        players, {{ importResult.statisticsEntries.toLocaleString() }} statistic entries,
-        {{ importResult.advancementEntries.toLocaleString() }} advancement and recipe entries,
-        and {{ importResult.logEventCount.toLocaleString() }} login/logout events.
+        Import and analysis complete. Stored {{ importResult.playerCount.toLocaleString() }}
+        UUID-based players, {{ importResult.statisticsEntries.toLocaleString() }} statistic
+        entries, {{ importResult.advancementEntries.toLocaleString() }} advancement and recipe
+        entries, and {{ importResult.logEventCount.toLocaleString() }} login/logout events.
         Generated {{ importResult.generatedPageCount.toLocaleString() }} page datasets for
         {{ importResult.pagePlayerCount.toLocaleString() }} player identities.
       </p>
@@ -379,7 +542,9 @@ async function startImport() {
           class="import-button"
           :disabled="
             importing ||
+            matchingPlayers ||
             importResult !== null ||
+            pendingMatch !== null ||
             selectedDirectories.statistics.length === 0 ||
             validating.statistics ||
             validating.advancements ||
@@ -394,3 +559,85 @@ async function startImport() {
     </section>
   </main>
 </template>
+
+<style scoped>
+.matching-content {
+  width: 100%;
+}
+
+.matching-summary {
+  margin: 20px 0 12px;
+}
+
+.matching-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+}
+
+.player-match-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 16px;
+}
+
+.player-match-details,
+.player-match-input {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 6px;
+}
+
+.player-match-details code {
+  overflow-wrap: anywhere;
+}
+
+.player-match-label,
+.player-match-input label {
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.player-match-input {
+  flex: 1;
+  max-width: 360px;
+}
+
+.player-name-input {
+  width: 100%;
+  min-height: 42px;
+  padding: 8px 12px;
+  border: 2px solid var(--color-border, #777);
+  border-radius: 4px;
+  background: var(--color-background, #fff);
+  color: var(--color-text, #222);
+  font: inherit;
+}
+
+.player-name-input:focus {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+.matching-hint {
+  margin-top: 10px;
+  font-size: 0.9rem;
+  opacity: 0.8;
+}
+
+@media (max-width: 640px) {
+  .player-match-row {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .player-match-input {
+    max-width: none;
+  }
+}
+</style>
