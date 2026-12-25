@@ -178,6 +178,16 @@ h1 {
   overflow-wrap: anywhere;
 }
 
+.import-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 20px;
+}
+
+.import-button {
+  min-width: 190px;
+}
+
 @media (max-width: 540px) {
   .page {
     align-items: flex-start;
@@ -211,5 +221,13 @@ h1 {
   .select-button,
   .remove-button {
     min-width: 136px;
+  }
+
+  .import-actions {
+    justify-content: stretch;
+  }
+
+  .import-button {
+    width: 100%;
   }
 }

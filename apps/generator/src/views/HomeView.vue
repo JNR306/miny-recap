@@ -45,6 +45,8 @@ const validating = ref<Record<FolderType, boolean>>({
   advancements: false,
 })
 
+const importing = ref(false)
+
 function openDirectoryPicker(source: FolderType) {
   const inputs = {
     statistics: statisticsInput.value,
@@ -95,6 +97,19 @@ async function handleDirectoryChange(source: FolderType, event: Event) {
   } finally {
     validating.value[source] = false
   }
+}
+
+function startImport() {
+  if (
+    selectedDirectories.value.statistics.length === 0 ||
+    validating.value.statistics ||
+    validating.value.advancements ||
+    validating.value.logs
+  ) {
+    return
+  }
+
+  importing.value = true
 }
 </script>
 
@@ -291,6 +306,23 @@ async function handleDirectoryChange(source: FolderType, event: Event) {
           </div>
         </Container>
       </Container>
+
+      <div class="import-actions">
+        <Button
+          type="button"
+          class="import-button"
+          :disabled="
+            selectedDirectories.statistics.length === 0 ||
+            validating.statistics ||
+            validating.advancements ||
+            validating.logs
+          "
+          :loading="importing"
+          @click="startImport"
+        >
+          Import &amp; Analyse
+        </Button>
+      </div>
     </section>
   </main>
 </template>
