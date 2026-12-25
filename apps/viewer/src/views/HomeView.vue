@@ -1,53 +1,111 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { Button } from '@oreui-web/vue/button'
+import { Container } from '@oreui-web/vue/container'
 
 import {
   decodePlayerRecap,
   type PlayerRecapPayload,
-  type PlayerRecapPage,
 } from '../../../../packages/encoding/src'
-import type {
-  PlayerActivityPageData,
-  PlayerAchievementsPageData,
-  PlayerOverviewPageData,
-  PlayerPageType,
-  PlayerStatisticsPageData,
-} from '../../../../packages/schemas/src/pages'
 
-const pageTabs: Array<{ type: PlayerPageType; label: string }> = [
-  { type: 'player-overview', label: 'Overview' },
-  { type: 'player-statistics', label: 'Statistics' },
-  { type: 'player-activity', label: 'Activity' },
-  { type: 'player-achievements', label: 'Achievements' },
-]
+const pageTabs = [
+  { key: 'overview', label: 'Overview' },
+  { key: 'statistics', label: 'Statistics' },
+  { key: 'activity', label: 'Activity' },
+  { key: 'achievements', label: 'Achievements' },
+] as const
+
+type RecapTab = (typeof pageTabs)[number]['key']
 
 const recap = ref<PlayerRecapPayload | null>(null)
-const activePage = ref<PlayerPageType>('player-overview')
+const activePage = ref<RecapTab>('overview')
 const loading = ref(true)
 const error = ref('')
 
-const overviewPage = computed<PlayerOverviewPageData | null>(() => {
-  const page = recap.value?.pages.find((item) => item.type === 'player-overview')
-  return page?.type === 'player-overview' ? page.data : null
+const player = computed(() => {
+  if (!recap.value) return null
+
+  return {
+    key: recap.value.p[0],
+    uuid: recap.value.p[1],
+    name: recap.value.p[2],
+  }
 })
 
-const statisticsPage = computed<PlayerStatisticsPageData | null>(() => {
-  const page = recap.value?.pages.find((item) => item.type === 'player-statistics')
-  return page?.type === 'player-statistics' ? page.data : null
+const statistics = computed(() => {
+  if (!recap.value) return []
+
+  const page = recap.value.s
+
+  return page.e.map(([categoryIndex, statisticIndex, value], index) => ({
+    id: index,
+    category: page.c[categoryIndex]!,
+    statistic: page.n[statisticIndex]!,
+    value,
+  }))
 })
 
-const activityPage = computed<PlayerActivityPageData | null>(() => {
-  const page = recap.value?.pages.find((item) => item.type === 'player-activity')
-  return page?.type === 'player-activity' ? page.data : null
+const groupedStatistics = computed(() => {
+  if (!recap.value) return []
+
+  return recap.value.s.c.map((category) => ({
+    category,
+    entries: statistics.value.filter((entry) => entry.category === category),
+  }))
 })
 
-const achievementsPage = computed<PlayerAchievementsPageData | null>(() => {
-  const page = recap.value?.pages.find((item) => item.type === 'player-achievements')
-  return page?.type === 'player-achievements' ? page.data : null
+const sessions = computed(() => {
+  if (!recap.value) return []
+
+  return recap.value.a.s.map(([joinedAt, leftAt, durationMs, isOpen], index) => ({
+    id: index,
+    joinedAt,
+    leftAt,
+    durationMs,
+    isOpen: isOpen === 1,
+  }))
 })
 
-const currentPage = computed<PlayerRecapPage | null>(() => {
-  return recap.value?.pages.find((page) => page.type === activePage.value) ?? null
+const activityEvents = computed(() => {
+  if (!recap.value) return []
+
+  let previousTimestamp: number | null = null
+
+  return recap.value.a.e.map(([timestampDelta, isLeave], index) => {
+    let timestamp: number | null = null
+
+    if (timestampDelta !== null) {
+      timestamp = previousTimestamp === null
+        ? timestampDelta
+        : previousTimestamp + timestampDelta
+      previousTimestamp = timestamp
+    }
+
+    return {
+      id: index,
+      timestamp,
+      eventType: isLeave === 1 ? 'leave' : 'join',
+    }
+  })
+})
+
+const completedSessionCount = computed(
+  () => sessions.value.filter((session) => !session.isOpen).length,
+)
+
+const lastActivityAt = computed(() => recap.value?.o[0] ?? null)
+
+const overviewMetrics = computed(() => {
+  if (!recap.value) return []
+
+  return [
+    { label: 'Playtime', value: formatPlaytime(recap.value.s.t) },
+    { label: 'Sessions', value: formatNumber(sessions.value.length) },
+    { label: 'Session time', value: formatDuration(recap.value.a.t) },
+    { label: 'Longest session', value: formatDuration(recap.value.a.l) },
+    { label: 'Advancements', value: formatNumber(recap.value.h.c.length) },
+    { label: 'Recipes unlocked', value: formatNumber(recap.value.h.r.length) },
+  ]
 })
 
 function formatNumber(value: number): string {
@@ -93,21 +151,13 @@ function formatIdentifier(value: string): string {
     .replace(/\b\w/g, (letter) => letter.toUpperCase())
 }
 
-function getStatisticsForCategory(category: string) {
-  return statisticsPage.value?.statistics.filter((statistic) => statistic.category === category) ?? []
-}
-
-function selectPage(pageType: PlayerPageType) {
-  activePage.value = pageType
-}
-
 async function loadRecap() {
   loading.value = true
   error.value = ''
 
   try {
     recap.value = await decodePlayerRecap(window.location.hash)
-    activePage.value = 'player-overview'
+    activePage.value = 'overview'
   } catch (loadError) {
     recap.value = null
     error.value = loadError instanceof Error
@@ -133,657 +183,418 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <main class="recap-shell">
-    <div v-if="loading" class="state-panel">
-      <span class="eyebrow">MINY RECAP</span>
-      <h1>Opening player recap</h1>
-      <p>Decoding the data contained in this link...</p>
-    </div>
+  <main class="recap-page">
+    <Container variant="dark" class="recap-shell">
+      <div class="brand-row">
+        <strong class="brand-name">MINY RECAP</strong>
+        <span v-if="recap" class="generated-at">Generated {{ formatDate(recap.g) }}</span>
+      </div>
 
-    <div v-else-if="!recap" class="state-panel error-panel">
-      <span class="eyebrow">MINY RECAP</span>
-      <h1>Recap unavailable</h1>
-      <p>{{ error }}</p>
-      <p class="state-hint">
-        Make sure you opened the complete recap link. The player data is stored in the URL itself.
-      </p>
-    </div>
+      <Container v-if="loading" variant="light" class="state-panel">
+        <h1>Opening player recap</h1>
+        <p>Decoding the data contained in this link...</p>
+      </Container>
 
-    <template v-else>
-      <header class="recap-header">
-        <div class="brand-row">
-          <span class="brand-mark">M</span>
-          <span class="eyebrow">MINY RECAP</span>
-        </div>
+      <Container v-else-if="!recap || !player" variant="light" class="state-panel">
+        <h1>Recap unavailable</h1>
+        <p>{{ error || 'The recap data is incomplete.' }}</p>
+        <p>Make sure you opened the complete recap link.</p>
+      </Container>
 
-        <div class="player-heading">
-          <div>
-            <p class="eyebrow">PLAYER RECAP</p>
-            <h1>{{ overviewPage?.player.name || overviewPage?.player.uuid || 'Unknown player' }}</h1>
-            <p v-if="overviewPage?.player.uuid" class="player-uuid">
-              {{ overviewPage.player.uuid }}
-            </p>
-          </div>
-          <p class="generated-at">
-            Generated {{ formatDate(recap.generatedAt) }}
-          </p>
-        </div>
-      </header>
+      <template v-else>
+        <Container variant="light" class="player-heading">
+          <span class="player-kicker">PLAYER RECAP</span>
+          <h1>{{ player.name || player.uuid || 'Unknown player' }}</h1>
+          <code v-if="player.uuid">{{ player.uuid }}</code>
+        </Container>
 
-      <nav class="page-navigation" aria-label="Player recap pages">
-        <button
-          v-for="tab in pageTabs"
-          :key="tab.type"
-          type="button"
-          :class="['page-tab', { active: activePage === tab.type }]"
-          :aria-current="activePage === tab.type ? 'page' : undefined"
-          @click="selectPage(tab.type)"
-        >
-          {{ tab.label }}
-        </button>
-      </nav>
-
-      <section v-if="activePage === 'player-overview' && overviewPage" class="page-content">
-        <div class="section-heading">
-          <p class="eyebrow">YOUR TIME IN THE WORLD</p>
-          <h2>Overview</h2>
-          <p>A summary of this player's activity and progress.</p>
-        </div>
-
-        <div class="metric-grid">
-          <article class="metric-card metric-primary">
-            <span>Playtime</span>
-            <strong>{{ formatPlaytime(overviewPage.playTimeTicks) }}</strong>
-          </article>
-          <article class="metric-card">
-            <span>Sessions</span>
-            <strong>{{ formatNumber(overviewPage.sessionCount) }}</strong>
-          </article>
-          <article class="metric-card">
-            <span>Session time</span>
-            <strong>{{ formatDuration(overviewPage.totalSessionDurationMs) }}</strong>
-          </article>
-          <article class="metric-card">
-            <span>Longest session</span>
-            <strong>{{ formatDuration(overviewPage.longestSessionDurationMs) }}</strong>
-          </article>
-          <article class="metric-card">
-            <span>Advancements</span>
-            <strong>{{ formatNumber(overviewPage.completedAdvancementCount) }}</strong>
-          </article>
-          <article class="metric-card">
-            <span>Recipes unlocked</span>
-            <strong>{{ formatNumber(overviewPage.unlockedRecipeCount) }}</strong>
-          </article>
-        </div>
-
-        <article class="detail-card last-activity-card">
-          <span class="detail-label">Last activity</span>
-          <strong>{{ formatDate(overviewPage.lastActivityAt) }}</strong>
-        </article>
-      </section>
-
-      <section v-else-if="activePage === 'player-statistics' && statisticsPage" class="page-content">
-        <div class="section-heading">
-          <p class="eyebrow">EVERY BLOCK, ITEM AND ACTION</p>
-          <h2>Statistics</h2>
-          <p>{{ formatNumber(statisticsPage.totalStatisticEntries) }} recorded statistic entries.</p>
-        </div>
-
-        <div class="metric-grid compact-grid">
-          <article class="metric-card">
-            <span>Blocks mined</span>
-            <strong>{{ formatNumber(statisticsPage.minedBlocks) }}</strong>
-          </article>
-          <article class="metric-card">
-            <span>Categories</span>
-            <strong>{{ formatNumber(statisticsPage.categories.length) }}</strong>
-          </article>
-          <article class="metric-card">
-            <span>Playtime</span>
-            <strong>{{ formatPlaytime(statisticsPage.playTimeTicks) }}</strong>
-          </article>
-        </div>
-
-        <div class="data-section-list">
-          <article
-            v-for="category in statisticsPage.categories"
-            :key="category"
-            class="data-card"
+        <nav class="page-navigation" aria-label="Player recap pages">
+          <Button
+            v-for="tab in pageTabs"
+            :key="tab.key"
+            type="button"
+            :color="activePage === tab.key ? 'primary' : 'secondary'"
+            @click="activePage = tab.key"
           >
-            <h3>{{ formatIdentifier(category) }}</h3>
-            <div class="statistic-list">
-              <div
-                v-for="statistic in getStatisticsForCategory(category)"
-                :key="statistic.id"
-                class="statistic-row"
-              >
-                <span>{{ formatIdentifier(statistic.statistic) }}</span>
-                <strong>{{ formatNumber(statistic.value) }}</strong>
+            {{ tab.label }}
+          </Button>
+        </nav>
+
+        <section v-if="activePage === 'overview'" class="page-content">
+          <div class="section-heading">
+            <h2>Overview</h2>
+            <p>A summary of this player's activity and progress.</p>
+          </div>
+
+          <div class="metric-grid">
+            <Container
+              v-for="metric in overviewMetrics"
+              :key="metric.label"
+              variant="light"
+              class="metric-card"
+            >
+              <span>{{ metric.label }}</span>
+              <strong>{{ metric.value }}</strong>
+            </Container>
+          </div>
+
+          <Container variant="light" class="detail-panel">
+            <span>Last activity</span>
+            <strong>{{ formatDate(lastActivityAt) }}</strong>
+          </Container>
+        </section>
+
+        <section v-else-if="activePage === 'statistics'" class="page-content">
+          <div class="section-heading">
+            <h2>Statistics</h2>
+            <p>{{ formatNumber(statistics.length) }} recorded statistic entries.</p>
+          </div>
+
+          <div class="metric-grid compact-grid">
+            <Container variant="light" class="metric-card">
+              <span>Blocks mined</span>
+              <strong>{{ formatNumber(recap.s.m) }}</strong>
+            </Container>
+            <Container variant="light" class="metric-card">
+              <span>Categories</span>
+              <strong>{{ formatNumber(recap.s.c.length) }}</strong>
+            </Container>
+            <Container variant="light" class="metric-card">
+              <span>Playtime</span>
+              <strong>{{ formatPlaytime(recap.s.t) }}</strong>
+            </Container>
+          </div>
+
+          <div class="data-section-list">
+            <Container
+              v-for="group in groupedStatistics"
+              :key="group.category"
+              variant="light"
+              class="data-panel"
+            >
+              <h3>{{ formatIdentifier(group.category) }}</h3>
+              <div class="entry-list">
+                <div
+                  v-for="entry in group.entries"
+                  :key="entry.id"
+                  class="entry-row"
+                >
+                  <span>{{ formatIdentifier(entry.statistic) }}</span>
+                  <strong>{{ formatNumber(entry.value) }}</strong>
+                </div>
               </div>
-            </div>
-          </article>
-        </div>
-      </section>
+            </Container>
+          </div>
+        </section>
 
-      <section v-else-if="activePage === 'player-activity' && activityPage" class="page-content">
-        <div class="section-heading">
-          <p class="eyebrow">TIME SPENT ON THE SERVER</p>
-          <h2>Activity</h2>
-          <p>Sessions and recorded login or logout events.</p>
-        </div>
+        <section v-else-if="activePage === 'activity'" class="page-content">
+          <div class="section-heading">
+            <h2>Activity</h2>
+            <p>Sessions and recorded login or logout events.</p>
+          </div>
 
-        <div class="metric-grid compact-grid">
-          <article class="metric-card">
-            <span>Total sessions</span>
-            <strong>{{ formatNumber(activityPage.sessionCount) }}</strong>
-          </article>
-          <article class="metric-card">
-            <span>Completed sessions</span>
-            <strong>{{ formatNumber(activityPage.completedSessionCount) }}</strong>
-          </article>
-          <article class="metric-card">
-            <span>Total session time</span>
-            <strong>{{ formatDuration(activityPage.totalSessionDurationMs) }}</strong>
-          </article>
-          <article class="metric-card">
-            <span>Average session</span>
-            <strong>{{ formatDuration(activityPage.averageSessionDurationMs) }}</strong>
-          </article>
-          <article class="metric-card">
-            <span>Longest session</span>
-            <strong>{{ formatDuration(activityPage.longestSessionDurationMs) }}</strong>
-          </article>
-          <article class="metric-card">
-            <span>Unmatched logout events</span>
-            <strong>{{ formatNumber(activityPage.unmatchedLogoutCount) }}</strong>
-          </article>
-        </div>
+          <div class="metric-grid compact-grid">
+            <Container variant="light" class="metric-card">
+              <span>Total sessions</span>
+              <strong>{{ formatNumber(sessions.length) }}</strong>
+            </Container>
+            <Container variant="light" class="metric-card">
+              <span>Completed sessions</span>
+              <strong>{{ formatNumber(completedSessionCount) }}</strong>
+            </Container>
+            <Container variant="light" class="metric-card">
+              <span>Total session time</span>
+              <strong>{{ formatDuration(recap.a.t) }}</strong>
+            </Container>
+            <Container variant="light" class="metric-card">
+              <span>Average session</span>
+              <strong>{{ formatDuration(recap.a.v) }}</strong>
+            </Container>
+            <Container variant="light" class="metric-card">
+              <span>Longest session</span>
+              <strong>{{ formatDuration(recap.a.l) }}</strong>
+            </Container>
+            <Container variant="light" class="metric-card">
+              <span>Unmatched logout events</span>
+              <strong>{{ formatNumber(recap.a.u) }}</strong>
+            </Container>
+          </div>
 
-        <div class="data-section-list">
-          <article class="data-card">
-            <div class="card-heading-row">
+          <div class="data-section-list">
+            <Container variant="light" class="data-panel">
               <h3>Sessions</h3>
-              <span class="count-label">{{ formatNumber(activityPage.sessions.length) }}</span>
-            </div>
-            <div v-if="activityPage.sessions.length" class="activity-list">
-              <div v-for="session in activityPage.sessions" :key="session.id" class="activity-row">
-                <div class="activity-main">
-                  <strong>{{ formatDate(session.joinedAt) }}</strong>
-                  <span>{{ session.status === 'open' ? 'Session still open' : formatDate(session.leftAt) }}</span>
+              <div v-if="sessions.length" class="entry-list">
+                <div v-for="session in sessions" :key="session.id" class="entry-row">
+                  <div class="entry-details">
+                    <strong>{{ formatDate(session.joinedAt) }}</strong>
+                    <span>{{ session.isOpen ? 'Session still open' : formatDate(session.leftAt) }}</span>
+                  </div>
+                  <strong>{{ formatDuration(session.durationMs) }}</strong>
                 </div>
-                <span class="activity-value">{{ formatDuration(session.durationMs) }}</span>
               </div>
-            </div>
-            <p v-else class="empty-note">No sessions were recorded.</p>
-          </article>
+              <p v-else>No sessions were recorded.</p>
+            </Container>
 
-          <article class="data-card">
-            <div class="card-heading-row">
+            <Container variant="light" class="data-panel">
               <h3>Login and logout events</h3>
-              <span class="count-label">{{ formatNumber(activityPage.logEvents.length) }}</span>
-            </div>
-            <div v-if="activityPage.logEvents.length" class="activity-list">
-              <div v-for="event in activityPage.logEvents" :key="event.id" class="activity-row event-row">
-                <div class="activity-main">
-                  <strong>{{ event.eventType === 'join' ? 'Joined server' : 'Left server' }}</strong>
-                  <span>{{ formatDate(event.timestamp) }}</span>
-                  <small>{{ event.message }}</small>
+              <div v-if="activityEvents.length" class="entry-list">
+                <div v-for="event in activityEvents" :key="event.id" class="entry-row">
+                  <div class="entry-details">
+                    <strong>{{ event.eventType === 'join' ? 'Joined server' : 'Left server' }}</strong>
+                    <span>{{ formatDate(event.timestamp) }}</span>
+                  </div>
+                  <span>{{ event.eventType === 'join' ? 'Join' : 'Leave' }}</span>
                 </div>
-                <span :class="['event-type', event.eventType]">
-                  {{ event.eventType === 'join' ? 'Join' : 'Leave' }}
-                </span>
               </div>
-            </div>
-            <p v-else class="empty-note">No login or logout events were recorded.</p>
-          </article>
-        </div>
-      </section>
+              <p v-else>No login or logout events were recorded.</p>
+            </Container>
+          </div>
+        </section>
 
-      <section v-else-if="activePage === 'player-achievements' && achievementsPage" class="page-content">
-        <div class="section-heading">
-          <p class="eyebrow">PROGRESS AND DISCOVERIES</p>
-          <h2>Achievements</h2>
-          <p>Advancement progress and unlocked recipes.</p>
-        </div>
+        <section v-else class="page-content">
+          <div class="section-heading">
+            <h2>Achievements</h2>
+            <p>Advancement progress and unlocked recipes.</p>
+          </div>
 
-        <div class="metric-grid compact-grid">
-          <article class="metric-card">
-            <span>Completed advancements</span>
-            <strong>{{ formatNumber(achievementsPage.completedAdvancementCount) }}</strong>
-          </article>
-          <article class="metric-card">
-            <span>Total advancements</span>
-            <strong>{{ formatNumber(achievementsPage.totalAdvancementCount) }}</strong>
-          </article>
-          <article class="metric-card">
-            <span>Unlocked recipes</span>
-            <strong>{{ formatNumber(achievementsPage.unlockedRecipeCount) }}</strong>
-          </article>
-        </div>
+          <div class="metric-grid compact-grid">
+            <Container variant="light" class="metric-card">
+              <span>Completed advancements</span>
+              <strong>{{ formatNumber(recap.h.c.length) }}</strong>
+            </Container>
+            <Container variant="light" class="metric-card">
+              <span>Total advancements</span>
+              <strong>{{ formatNumber(recap.h.t) }}</strong>
+            </Container>
+            <Container variant="light" class="metric-card">
+              <span>Unlocked recipes</span>
+              <strong>{{ formatNumber(recap.h.r.length) }}</strong>
+            </Container>
+          </div>
 
-        <div class="data-section-list">
-          <article class="data-card">
-            <div class="card-heading-row">
+          <div class="data-section-list">
+            <Container variant="light" class="data-panel">
               <h3>Completed advancements</h3>
-              <span class="count-label">{{ formatNumber(achievementsPage.completedAdvancements.length) }}</span>
-            </div>
-            <div class="item-list">
-              <div v-for="advancement in achievementsPage.completedAdvancements" :key="advancement.id" class="item-row">
-                <span>{{ formatIdentifier(advancement.advancement) }}</span>
-                <span class="completion-mark">Completed</span>
+              <div class="entry-list">
+                <div v-for="advancement in recap.h.c" :key="advancement" class="entry-row">
+                  <span>{{ formatIdentifier(advancement) }}</span>
+                  <strong>Completed</strong>
+                </div>
               </div>
-            </div>
-          </article>
+            </Container>
 
-          <article class="data-card">
-            <div class="card-heading-row">
+            <Container variant="light" class="data-panel">
               <h3>Incomplete advancements</h3>
-              <span class="count-label">{{ formatNumber(achievementsPage.incompleteAdvancements.length) }}</span>
-            </div>
-            <div v-if="achievementsPage.incompleteAdvancements.length" class="item-list">
-              <div v-for="advancement in achievementsPage.incompleteAdvancements" :key="advancement.id" class="item-row">
-                <span>{{ formatIdentifier(advancement.advancement) }}</span>
-                <span class="muted-mark">In progress</span>
+              <div v-if="recap.h.i.length" class="entry-list">
+                <div v-for="advancement in recap.h.i" :key="advancement" class="entry-row">
+                  <span>{{ formatIdentifier(advancement) }}</span>
+                  <strong>In progress</strong>
+                </div>
               </div>
-            </div>
-            <p v-else class="empty-note">All recorded advancements are complete.</p>
-          </article>
+              <p v-else>All recorded advancements are complete.</p>
+            </Container>
 
-          <article class="data-card">
-            <div class="card-heading-row">
+            <Container variant="light" class="data-panel">
               <h3>Unlocked recipes</h3>
-              <span class="count-label">{{ formatNumber(achievementsPage.unlockedRecipes.length) }}</span>
-            </div>
-            <div v-if="achievementsPage.unlockedRecipes.length" class="item-list">
-              <div v-for="recipe in achievementsPage.unlockedRecipes" :key="recipe.id" class="item-row">
-                <span>{{ formatIdentifier(recipe.advancement) }}</span>
-                <span class="completion-mark">Unlocked</span>
+              <div v-if="recap.h.r.length" class="entry-list">
+                <div v-for="recipe in recap.h.r" :key="recipe" class="entry-row">
+                  <span>{{ formatIdentifier(recipe) }}</span>
+                  <strong>Unlocked</strong>
+                </div>
               </div>
-            </div>
-            <p v-else class="empty-note">No recipes were recorded.</p>
-          </article>
-        </div>
-      </section>
+              <p v-else>No recipes were recorded.</p>
+            </Container>
+          </div>
+        </section>
+      </template>
 
-      <p v-if="!currentPage" class="state-hint missing-page">
-        The selected page is not available in this recap.
-      </p>
-
-      <footer class="recap-footer">
-        <span>Generated with Miny-Recap</span>
-        <span>All recap data is contained in this link.</span>
-      </footer>
-    </template>
+      <footer class="recap-footer">Generated with Miny-Recap</footer>
+    </Container>
   </main>
 </template>
 
 <style scoped>
-.recap-shell {
-  width: min(100% - 40px, 1080px);
+.recap-page {
+  width: min(100% - 32px, 1100px);
   margin: 0 auto;
-  padding: 48px 0 36px;
+  padding: 32px 0;
 }
 
-.recap-header {
-  margin-bottom: 30px;
-}
-
-.brand-row {
+.recap-shell {
   display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding: 24px;
+}
+
+.brand-row,
+.player-heading,
+.page-navigation,
+.metric-grid,
+.detail-panel,
+.entry-row,
+.entry-details,
+.recap-footer {
+  display: flex;
+}
+
+.brand-row,
+.detail-panel,
+.entry-row {
   align-items: center;
-  gap: 10px;
-  margin-bottom: 44px;
+  justify-content: space-between;
+  gap: 16px;
 }
 
-.brand-mark {
-  display: grid;
-  width: 30px;
-  height: 30px;
-  place-items: center;
-  border-radius: 8px;
-  background: #c5f36b;
-  color: #14180d;
-  font-size: 15px;
-  font-weight: 800;
+.brand-name {
+  letter-spacing: 0.12em;
 }
 
-.eyebrow {
-  color: #a4b18e;
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.16em;
+.generated-at,
+.player-heading code {
+  font-size: 0.85rem;
 }
 
 .player-heading {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 20px;
+  flex-direction: column;
+  gap: 8px;
+  padding: 20px;
 }
 
 .player-heading h1 {
-  margin-top: 8px;
-  color: #f2f4ed;
-  font-size: clamp(2.2rem, 6vw, 4rem);
-  font-weight: 750;
-  letter-spacing: -0.055em;
-  line-height: 1.05;
+  font-family: var(--ore-font-display);
+  font-size: clamp(1.8rem, 5vw, 3rem);
   overflow-wrap: anywhere;
 }
 
-.player-uuid,
-.generated-at {
-  margin-top: 12px;
-  color: #90998b;
-  font-size: 0.82rem;
-  overflow-wrap: anywhere;
+.player-kicker {
+  font-size: 0.8rem;
+  letter-spacing: 0.12em;
 }
 
 .page-navigation {
-  display: flex;
-  gap: 6px;
-  overflow-x: auto;
-  padding-bottom: 12px;
-  border-bottom: 1px solid #30372d;
-}
-
-.page-tab {
-  flex: 0 0 auto;
-  padding: 11px 16px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  background: transparent;
-  color: #a5ad9e;
-  cursor: pointer;
-  font: inherit;
-  font-size: 0.92rem;
-  transition: background 150ms ease, color 150ms ease;
-}
-
-.page-tab:hover {
-  background: #1c231b;
-  color: #f2f4ed;
-}
-
-.page-tab.active {
-  border-color: #3b4930;
-  background: #26321e;
-  color: #d3f59d;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .page-content {
-  padding-top: 34px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
 }
 
 .section-heading {
-  margin-bottom: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
 }
 
 .section-heading h2 {
-  margin-top: 7px;
-  color: #f2f4ed;
-  font-size: 1.8rem;
-  font-weight: 700;
-  letter-spacing: -0.035em;
-}
-
-.section-heading > p:last-child {
-  margin-top: 6px;
-  color: #9da696;
+  font-family: var(--ore-font-display);
+  font-size: 1.6rem;
 }
 
 .metric-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
+  gap: 10px;
 }
 
-.metric-card,
-.detail-card,
-.data-card {
-  border: 1px solid #30372d;
-  border-radius: 12px;
-  background: #151a14;
+.compact-grid {
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
 }
 
 .metric-card {
   display: flex;
-  min-height: 116px;
+  min-width: 0;
+  min-height: 100px;
   flex-direction: column;
   justify-content: space-between;
-  gap: 16px;
-  padding: 18px;
-}
-
-.metric-card span,
-.detail-label {
-  color: #9ca594;
-  font-size: 0.85rem;
+  gap: 12px;
+  padding: 14px;
 }
 
 .metric-card strong {
-  color: #f0f3e9;
-  font-size: clamp(1.35rem, 2.5vw, 1.9rem);
-  font-weight: 700;
-  letter-spacing: -0.04em;
+  font-size: 1.35rem;
   overflow-wrap: anywhere;
 }
 
-.metric-primary {
-  border-color: #586d3e;
-  background: linear-gradient(140deg, #25351d, #182017);
+.detail-panel {
+  padding: 16px;
 }
 
-.metric-primary strong {
-  color: #d6f5a1;
-}
-
-.last-activity-card {
-  display: flex;
-  justify-content: space-between;
-  gap: 18px;
-  margin-top: 12px;
-  padding: 18px;
-}
-
-.last-activity-card strong {
-  color: #e7ebdf;
-  font-weight: 600;
-}
-
-.compact-grid {
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  margin-bottom: 18px;
-}
-
-.data-section-list {
+.data-section-list,
+.entry-list {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
 }
 
-.data-card {
-  padding: 20px;
+.data-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
 }
 
-.data-card h3 {
-  color: #eaf0e2;
+.data-panel h3 {
   font-size: 1.05rem;
-  font-weight: 650;
 }
 
-.card-heading-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  margin-bottom: 14px;
+.entry-row {
+  padding: 8px 0;
 }
 
-.count-label {
-  color: #9eaa8e;
-  font-size: 0.8rem;
-  font-variant-numeric: tabular-nums;
+.entry-row + .entry-row {
+  border-top: 2px solid var(--ore-container-divider, currentColor);
 }
 
-.statistic-list,
-.activity-list,
-.item-list {
-  display: flex;
-  flex-direction: column;
-}
-
-.statistic-row,
-.activity-row,
-.item-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 18px;
-  padding: 11px 0;
-  border-top: 1px solid #2a3128;
-}
-
-.statistic-row span,
-.item-row > span:first-child {
-  color: #c7cec0;
+.entry-row > span,
+.entry-row strong {
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.statistic-row strong,
-.activity-value {
+.entry-row > strong {
   flex-shrink: 0;
-  color: #e5ebdc;
-  font-variant-numeric: tabular-nums;
-  font-weight: 650;
 }
 
-.activity-main {
-  display: flex;
+.entry-details {
   min-width: 0;
   flex-direction: column;
   gap: 3px;
 }
 
-.activity-main strong {
-  color: #dfe6d6;
-  font-weight: 600;
-}
-
-.activity-main span,
-.activity-main small {
-  color: #929d89;
-  overflow-wrap: anywhere;
-}
-
-.activity-main small {
-  font-size: 0.78rem;
-}
-
-.event-type,
-.completion-mark,
-.muted-mark {
-  flex-shrink: 0;
-  font-size: 0.78rem;
-  font-weight: 650;
-}
-
-.event-type.join,
-.completion-mark {
-  color: #c5ed85;
-}
-
-.event-type.leave,
-.muted-mark {
-  color: #9ba397;
-}
-
-.empty-note {
-  padding: 12px 0 2px;
-  color: #929d89;
-  font-size: 0.9rem;
-}
-
 .state-panel {
-  max-width: 620px;
-  margin: 18vh auto 0;
-  padding: 32px;
-  border: 1px solid #30372d;
-  border-radius: 14px;
-  background: #151a14;
-}
-
-.state-panel h1 {
-  margin: 10px 0;
-  color: #f2f4ed;
-  font-size: 2rem;
-  font-weight: 700;
-}
-
-.state-panel p,
-.state-hint {
-  color: #a3ad9a;
-}
-
-.state-hint {
-  margin-top: 14px;
-  font-size: 0.88rem;
-}
-
-.missing-page {
-  margin-top: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 24px;
 }
 
 .recap-footer {
-  display: flex;
-  justify-content: space-between;
-  gap: 16px;
-  margin-top: 46px;
-  padding-top: 18px;
-  border-top: 1px solid #30372d;
-  color: #7e8877;
-  font-size: 0.78rem;
+  justify-content: flex-end;
+  font-size: 0.8rem;
 }
 
-@media (max-width: 700px) {
+@media (max-width: 640px) {
+  .recap-page {
+    width: min(100% - 20px, 1100px);
+    padding: 10px 0;
+  }
+
   .recap-shell {
-    width: min(100% - 28px, 1080px);
-    padding-top: 26px;
-  }
-
-  .brand-row {
-    margin-bottom: 34px;
-  }
-
-  .player-heading {
-    align-items: flex-start;
-    flex-direction: column;
-    gap: 8px;
+    padding: 14px;
   }
 
   .metric-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-
-  .last-activity-card,
-  .recap-footer {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-
-  .data-card {
-    padding: 16px;
-  }
 }
 
-@media (max-width: 420px) {
+@media (max-width: 400px) {
   .metric-grid {
     grid-template-columns: 1fr;
-  }
-
-  .metric-card {
-    min-height: 94px;
   }
 }
 </style>

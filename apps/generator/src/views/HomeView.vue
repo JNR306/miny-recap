@@ -2,11 +2,9 @@
 import { computed, ref } from 'vue'
 import { Button } from '@oreui-web/vue/button'
 import { Container } from '@oreui-web/vue/container'
+import { Textfield } from '@oreui-web/vue/textfield'
 
-import {
-  createPlayerRecapUrl,
-  encodePlayerRecap,
-} from '../../../../packages/encoding/src'
+import { createPlayerRecapUrl, encodePlayerRecap } from '../../../../packages/encoding/src'
 import type { StoredPlayerPageData } from '../../../../packages/schemas/src/pages'
 
 import {
@@ -73,6 +71,7 @@ interface RecapLink {
   name: string
   uuid: string | null
   url: string
+  payloadSizeBytes: number
 }
 
 const recapLinks = ref<RecapLink[]>([])
@@ -108,6 +107,95 @@ function clearImportState() {
   generatingRecapLinks.value = false
   recapLinkError.value = ''
   copiedRecapKey.value = null
+}
+
+function getViewerBaseUrl(): string {
+  const configuredViewerUrl = import.meta.env.VITE_RECAP_VIEWER_URL
+
+  if (configuredViewerUrl?.trim()) {
+    return new URL(configuredViewerUrl, window.location.origin).toString()
+  }
+
+  if (import.meta.env.DEV) {
+    return new URL(
+      `${window.location.protocol}//${window.location.hostname}:5174/`,
+    ).toString()
+  }
+
+  const viewerPath = import.meta.env.BASE_URL.replace(/generator\/?$/, '')
+  return new URL(viewerPath || '/', window.location.origin).toString()
+}
+
+function formatPayloadSize(sizeBytes: number): string {
+  if (sizeBytes < 1024) return `${sizeBytes} B`
+  return `${(sizeBytes / 1024).toFixed(1)} KB`
+}
+
+async function generateRecapLinks(importId: string) {
+  generatingRecapLinks.value = true
+  recapLinkError.value = ''
+  recapLinks.value = []
+  copiedRecapKey.value = null
+
+  try {
+    const pageRecords = await getImportPageData(importId)
+    const groupedPages = new Map<string, StoredPlayerPageData[]>()
+
+    for (const page of pageRecords) {
+      const playerPages = groupedPages.get(page.playerKey) ?? []
+      playerPages.push(page)
+      groupedPages.set(page.playerKey, playerPages)
+    }
+
+    if (groupedPages.size === 0) {
+      throw new Error('No player page data was found for this import.')
+    }
+
+    const viewerBaseUrl = getViewerBaseUrl()
+    const generatedLinks: RecapLink[] = []
+
+    for (const [playerKey, pages] of groupedPages) {
+      const overviewPage = pages.find((page) => page.pageType === 'player-overview')
+
+      if (!overviewPage || overviewPage.pageType !== 'player-overview') {
+        throw new Error(`The overview page for ${playerKey} is missing.`)
+      }
+
+      const encodedPayload = await encodePlayerRecap(pages)
+
+      generatedLinks.push({
+        playerKey,
+        name: overviewPage.data.player.name || overviewPage.data.player.uuid || 'Unknown player',
+        uuid: overviewPage.data.player.uuid,
+        url: createPlayerRecapUrl(encodedPayload, viewerBaseUrl),
+        payloadSizeBytes: encodedPayload.length,
+      })
+    }
+
+    if (generatedLinks.length !== importResult.value?.pagePlayerCount) {
+      throw new Error(
+        `Generated ${generatedLinks.length} recap links for ${importResult.value?.pagePlayerCount ?? 0} player identities.`,
+      )
+    }
+
+    recapLinks.value = generatedLinks.sort((a, b) => a.name.localeCompare(b.name))
+  } catch (error) {
+    recapLinkError.value = error instanceof Error
+      ? error.message
+      : 'The recap links could not be generated.'
+  } finally {
+    generatingRecapLinks.value = false
+  }
+}
+
+async function copyRecapLink(recap: RecapLink) {
+  try {
+    await navigator.clipboard.writeText(recap.url)
+    copiedRecapKey.value = recap.playerKey
+  } catch {
+    recapLinkError.value =
+      'The link could not be copied automatically. Open the recap and copy its address from the browser.'
+  }
 }
 
 function openDirectoryPicker(source: FolderType) {
@@ -164,89 +252,6 @@ async function handleDirectoryChange(source: FolderType, event: Event) {
   }
 }
 
-function getViewerBaseUrl(): string {
-  const configuredViewerUrl = import.meta.env.VITE_RECAP_VIEWER_URL
-
-  if (configuredViewerUrl?.trim()) {
-    return new URL(configuredViewerUrl, window.location.origin).toString()
-  }
-
-  if (import.meta.env.DEV) {
-    return new URL(
-      `${window.location.protocol}//${window.location.hostname}:5174/`,
-    ).toString()
-  }
-
-  const viewerPath = import.meta.env.BASE_URL.replace(/generator\/?$/, '')
-  return new URL(viewerPath || '/', window.location.origin).toString()
-}
-
-async function generateRecapLinks(importId: string) {
-  generatingRecapLinks.value = true
-  recapLinkError.value = ''
-  recapLinks.value = []
-  copiedRecapKey.value = null
-
-  try {
-    const pageRecords = await getImportPageData(importId)
-    const groupedPages = new Map<string, StoredPlayerPageData[]>()
-
-    for (const page of pageRecords) {
-      const playerPages = groupedPages.get(page.playerKey) ?? []
-      playerPages.push(page)
-      groupedPages.set(page.playerKey, playerPages)
-    }
-
-    if (groupedPages.size === 0) {
-      throw new Error('No player page data was found for this import.')
-    }
-
-    const viewerBaseUrl = getViewerBaseUrl()
-    const generatedLinks: RecapLink[] = []
-
-    for (const [playerKey, pages] of groupedPages) {
-      const overviewPage = pages.find((page) => page.pageType === 'player-overview')
-
-      if (!overviewPage || overviewPage.pageType !== 'player-overview') {
-        throw new Error(`The overview page for ${playerKey} is missing.`)
-      }
-
-      const payload = await encodePlayerRecap(pages)
-
-      generatedLinks.push({
-        playerKey,
-        name: overviewPage.data.player.name || overviewPage.data.player.uuid || 'Unknown player',
-        uuid: overviewPage.data.player.uuid,
-        url: createPlayerRecapUrl(payload, viewerBaseUrl),
-      })
-    }
-
-    if (generatedLinks.length !== importResult.value?.pagePlayerCount) {
-      throw new Error(
-        `Generated ${generatedLinks.length} recap links for ${importResult.value?.pagePlayerCount ?? 0} player identities.`,
-      )
-    }
-
-    recapLinks.value = generatedLinks.sort((a, b) => a.name.localeCompare(b.name))
-  } catch (error) {
-    recapLinkError.value = error instanceof Error
-      ? error.message
-      : 'The recap links could not be generated.'
-  } finally {
-    generatingRecapLinks.value = false
-  }
-}
-
-async function copyRecapLink(recap: RecapLink) {
-  try {
-    await navigator.clipboard.writeText(recap.url)
-    copiedRecapKey.value = recap.playerKey
-  } catch {
-    recapLinkError.value =
-      'The link could not be copied automatically. Open the recap and copy its address from the browser.'
-  }
-}
-
 async function finishPlayerMatching() {
   if (!pendingMatch.value || !canCompletePlayerMatching.value) return
 
@@ -267,7 +272,7 @@ async function finishPlayerMatching() {
     importResult.value = completedImport
     pendingMatch.value = null
     playerNameAssignments.value = {}
-    importProgress.value = 'Creating compressed recap links...'
+    importProgress.value = 'Compressing player data and creating recap links...'
     await generateRecapLinks(completedImport.importId)
     importProgress.value = ''
   } catch (error) {
@@ -297,6 +302,9 @@ async function startImport() {
   importResult.value = null
   pendingMatch.value = null
   playerNameAssignments.value = {}
+  recapLinks.value = []
+  recapLinkError.value = ''
+  copiedRecapKey.value = null
 
   try {
     const preparedImport = await importMinecraftData(
@@ -375,13 +383,11 @@ async function startImport() {
           </div>
 
           <div class="player-match-input">
-            <label :for="`player-name-${player.uuid}`">Player name</label>
-            <input
+            <Textfield
               :id="`player-name-${player.uuid}`"
               v-model="playerNameAssignments[player.uuid]"
-              class="player-name-input"
-              type="text"
-              maxlength="32"
+              label="Player name"
+              max-length="32"
               list="detected-player-names"
               autocomplete="off"
               placeholder="Select a detected name or enter one"
@@ -644,8 +650,8 @@ async function startImport() {
       <section v-if="importResult" class="recap-results">
         <h2>Generated player recaps</h2>
         <p class="recap-results-description">
-          Each link contains the complete overview, statistics, activity and achievements data for
-          one player. The links are self-contained and can be opened without access to this import.
+          Each recap contains the four pages for one player. The data is compressed locally and
+          stored directly in the link.
         </p>
 
         <p v-if="generatingRecapLinks" class="validation-progress" role="status">
@@ -656,34 +662,50 @@ async function startImport() {
           {{ recapLinkError }}
         </p>
 
-        <div v-if="recapLinks.length > 0" class="recap-link-list">
-          <div v-for="recap in recapLinks" :key="recap.playerKey" class="recap-link-row">
+        <Container v-if="recapLinks.length > 0" variant="dark" class="recap-link-list">
+          <Container
+            v-for="recap in recapLinks"
+            :key="recap.playerKey"
+            variant="light"
+            class="recap-link-row"
+          >
             <div class="recap-player-details">
               <strong>{{ recap.name }}</strong>
               <code v-if="recap.uuid">{{ recap.uuid }}</code>
               <span v-else>Log-only identity</span>
+              <span class="recap-payload-size">
+                Compressed payload: {{ formatPayloadSize(recap.payloadSizeBytes) }}
+              </span>
             </div>
 
             <div class="recap-link-actions">
-              <a
-                class="open-recap-link"
+              <Button
                 :href="recap.url"
                 target="_blank"
                 rel="noopener noreferrer"
               >
                 Open recap
-              </a>
+              </Button>
               <Button
                 type="button"
                 color="secondary"
-                class="copy-recap-button"
                 @click="copyRecapLink(recap)"
               >
                 {{ copiedRecapKey === recap.playerKey ? 'Copied' : 'Copy link' }}
               </Button>
             </div>
-          </div>
-        </div>
+          </Container>
+        </Container>
+
+        <Button
+          v-if="recapLinkError && recapLinks.length === 0"
+          type="button"
+          color="secondary"
+          :loading="generatingRecapLinks"
+          @click="generateRecapLinks(importResult.importId)"
+        >
+          Retry link generation
+        </Button>
       </section>
 
       <p v-if="importError" class="error" role="alert">
@@ -750,8 +772,7 @@ async function startImport() {
   overflow-wrap: anywhere;
 }
 
-.player-match-label,
-.player-match-input label {
+.player-match-label {
   font-size: 0.85rem;
   font-weight: 600;
 }
@@ -759,22 +780,6 @@ async function startImport() {
 .player-match-input {
   flex: 1;
   max-width: 360px;
-}
-
-.player-name-input {
-  width: 100%;
-  min-height: 42px;
-  padding: 8px 12px;
-  border: 2px solid var(--color-border, #777);
-  border-radius: 4px;
-  background: var(--color-background, #fff);
-  color: var(--color-text, #222);
-  font: inherit;
-}
-
-.player-name-input:focus {
-  outline: 2px solid currentColor;
-  outline-offset: 2px;
 }
 
 .matching-hint {
@@ -796,25 +801,21 @@ async function startImport() {
 }
 
 .recap-results {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
   margin-top: 28px;
-  width: 100%;
-}
-
-.recap-results h2 {
-  margin-bottom: 8px;
 }
 
 .recap-results-description {
-  margin-bottom: 16px;
-  font-size: 0.92rem;
-  opacity: 0.82;
+  max-width: 760px;
 }
 
 .recap-link-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin-top: 12px;
+  gap: 10px;
+  padding: 12px;
 }
 
 .recap-link-row {
@@ -822,35 +823,27 @@ async function startImport() {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 14px 16px;
-  border: 2px solid var(--color-border, #777);
-  border-radius: 6px;
+  padding: 14px;
 }
 
 .recap-player-details {
   display: flex;
-  flex-direction: column;
   min-width: 0;
+  flex-direction: column;
   gap: 3px;
 }
 
 .recap-player-details code,
 .recap-player-details span {
   overflow-wrap: anywhere;
-  font-size: 0.82rem;
-  opacity: 0.75;
+  font-size: 0.85rem;
 }
 
 .recap-link-actions {
   display: flex;
-  align-items: center;
   flex-shrink: 0;
-  gap: 10px;
-}
-
-.open-recap-link {
-  font-weight: 600;
-  text-decoration: underline;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 @media (max-width: 640px) {
@@ -860,8 +853,7 @@ async function startImport() {
   }
 
   .recap-link-actions {
-    justify-content: flex-start;
+    width: 100%;
   }
 }
-
 </style>
