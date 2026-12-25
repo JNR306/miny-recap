@@ -1,45 +1,201 @@
 import type { StoredPlayerPageData } from '../../schemas/src/pages'
 
-export type CompactStatistic = [categoryIndex: number, statisticIndex: number, value: number]
-export type CompactSession = [
-  joinedAt: number | null,
-  leftAt: number | null,
-  durationMs: number | null,
-  isOpen: 0 | 1,
-]
-export type CompactLogEvent = [timestampDelta: number | null, isLeave: 0 | 1]
+export interface PlayerStoryBlock {
+  name: string
+  count: number
+}
 
-/**
- * The recap URL contains only the fields needed to render the four pages.
- * Record IDs, import IDs, UUID repetitions, log source paths and raw log lines
- * stay in IndexedDB and are deliberately excluded from the shareable payload.
- */
-export interface PlayerRecapPayload {
-  f: 'mr'
-  v: 2
-  g: number
-  p: [key: string, uuid: string | null, name: string | null]
-  o: [lastActivityAt: number | null]
-  s: {
-    c: string[]
-    n: string[]
-    e: CompactStatistic[]
-    m: number
-    t: number | null
+export type PlayerStorySlide =
+  | {
+      type: 'welcome'
+      quote: string
+    }
+  | {
+      type: 'top-5-blocks'
+      blocks: PlayerStoryBlock[]
+    }
+  | {
+      type: 'longest-session'
+      durationMs: number | null
+      joinedAt: number | null
+    }
+  | {
+      type: 'advancements'
+      completed: number
+    }
+
+export interface PlayerStoryPayload {
+  format: 'miny-recap-story'
+  version: 1
+  player: {
+    uuid: string | null
+    name: string | null
   }
-  a: {
-    t: number
-    v: number | null
-    l: number | null
-    u: number
-    s: CompactSession[]
-    e: CompactLogEvent[]
+  slides: [
+    Extract<PlayerStorySlide, { type: 'welcome' }>,
+    Extract<PlayerStorySlide, { type: 'top-5-blocks' }>,
+    Extract<PlayerStorySlide, { type: 'longest-session' }>,
+    Extract<PlayerStorySlide, { type: 'advancements' }>,
+  ]
+}
+
+const WELCOME_QUOTES = [
+  'Your pickaxe has seen things.',
+  'You definitely said “just one more minute”.',
+  'Some people touch grass. You removed it one block at a time.',
+  'The world did not build itself. And apparently, neither did you stop.',
+] as const
+
+type PageType = StoredPlayerPageData['pageType']
+type PageOf<K extends PageType> = Extract<StoredPlayerPageData, { pageType: K }>
+
+function getPage<K extends PageType>(pages: StoredPlayerPageData[], type: K): PageOf<K> {
+  const page = pages.find((candidate) => candidate.pageType === type)
+
+  if (!page) {
+    throw new Error(`The required ${type} page is missing from this player recap.`)
   }
-  h: {
-    t: number
-    c: string[]
-    i: string[]
-    r: string[]
+
+  return page as PageOf<K>
+}
+
+function validatePlayerPages(pages: StoredPlayerPageData[]) {
+  const requiredTypes: PageType[] = [
+    'player-overview',
+    'player-statistics',
+    'player-activity',
+    'player-achievements',
+  ]
+
+  if (pages.length !== requiredTypes.length) {
+    throw new Error(`A player recap must contain exactly ${requiredTypes.length} source pages.`)
+  }
+
+  const foundTypes = new Set(pages.map((page) => page.pageType))
+  if (foundTypes.size !== requiredTypes.length || requiredTypes.some((type) => !foundTypes.has(type))) {
+    throw new Error('The player recap is missing a required source page or contains duplicates.')
+  }
+
+  const overview = getPage(pages, 'player-overview')
+  const statistics = getPage(pages, 'player-statistics')
+  const activity = getPage(pages, 'player-activity')
+  const achievements = getPage(pages, 'player-achievements')
+  const identity = overview.data.player
+
+  if (!identity || !identity.key) {
+    throw new Error('The player identity in the overview page is invalid.')
+  }
+
+  for (const page of pages) {
+    if (
+      page.playerKey !== identity.key ||
+      page.playerUuid !== identity.uuid ||
+      page.playerName !== identity.name
+    ) {
+      throw new Error('The player identity differs between the four source pages.')
+    }
+  }
+
+  return { overview, statistics, activity, achievements, identity }
+}
+
+function hashPlayerUuid(uuid: string): number {
+  // FNV-1a: deterministic across browsers and runs, with no external dependency.
+  let hash = 0x811c9dc5
+  const normalizedUuid = uuid.toLowerCase()
+
+  for (let index = 0; index < normalizedUuid.length; index += 1) {
+    hash ^= normalizedUuid.charCodeAt(index)
+    hash = Math.imul(hash, 0x01000193)
+  }
+
+  return hash >>> 0
+}
+
+function selectWelcomeQuote(uuid: string | null, fallbackIdentity: string): string {
+  const seed = uuid?.trim() || fallbackIdentity
+  const index = hashPlayerUuid(seed) % WELCOME_QUOTES.length
+  return WELCOME_QUOTES[index]!
+}
+
+function isMinedBlocksCategory(category: string): boolean {
+  const normalized = category.toLowerCase()
+  return normalized === 'mined' || normalized.endsWith(':mined')
+}
+
+function getLongestSession(
+  sessions: Array<{
+    joinedAt: number | null
+    leftAt: number | null
+    durationMs: number | null
+  }>,
+): { durationMs: number | null; joinedAt: number | null } {
+  let longest: { durationMs: number; joinedAt: number | null } | null = null
+
+  for (const session of sessions) {
+    const durationMs = session.durationMs ?? (
+      session.joinedAt !== null && session.leftAt !== null
+        ? session.leftAt - session.joinedAt
+        : null
+    )
+
+    if (durationMs === null || !Number.isFinite(durationMs) || durationMs < 0) continue
+
+    if (!longest || durationMs > longest.durationMs) {
+      longest = {
+        durationMs,
+        joinedAt: session.joinedAt,
+      }
+    }
+  }
+
+  return longest ?? { durationMs: null, joinedAt: null }
+}
+
+export function createPlayerStoryPayload(pages: StoredPlayerPageData[]): PlayerStoryPayload {
+  const { statistics, activity, achievements, identity } = validatePlayerPages(pages)
+
+  const topBlocks = statistics.data.statistics
+    .filter((entry) => isMinedBlocksCategory(entry.category) && entry.value > 0)
+    .sort((a, b) => b.value - a.value || a.statistic.localeCompare(b.statistic))
+    .slice(0, 5)
+    .map((entry) => ({
+      name: entry.statistic,
+      count: entry.value,
+    }))
+
+  const longestSession = getLongestSession(activity.data.sessions)
+  const completedAdvancements = achievements.data.completedAdvancementCount
+
+  const uuid = identity.uuid
+  const name = identity.name
+
+  return {
+    format: 'miny-recap-story',
+    version: 1,
+    player: {
+      uuid,
+      name,
+    },
+    slides: [
+      {
+        type: 'welcome' as const,
+        quote: selectWelcomeQuote(uuid, identity.key),
+      },
+      {
+        type: 'top-5-blocks' as const,
+        blocks: topBlocks,
+      },
+      {
+        type: 'longest-session' as const,
+        durationMs: longestSession.durationMs,
+        joinedAt: longestSession.joinedAt,
+      },
+      {
+        type: 'advancements' as const,
+        completed: completedAdvancements,
+      },
+    ],
   }
 }
 
@@ -71,149 +227,13 @@ function base64UrlToBytes(encoded: string): Uint8Array {
   return bytes
 }
 
-function getPage<K extends StoredPlayerPageData['pageType']>(
-  pages: StoredPlayerPageData[],
-  pageType: K,
-): Extract<StoredPlayerPageData, { pageType: K }> {
-  const page = pages.find((candidate) => candidate.pageType === pageType)
-
-  if (!page) {
-    throw new Error(`The required ${pageType} page is missing from this recap.`)
-  }
-
-  return page as Extract<StoredPlayerPageData, { pageType: K }>
-}
-
-function validateAndGetPages(pages: StoredPlayerPageData[]) {
-  const requiredTypes = [
-    'player-overview',
-    'player-statistics',
-    'player-activity',
-    'player-achievements',
-  ] as const
-
-  if (pages.length !== requiredTypes.length) {
-    throw new Error(`A recap must contain exactly ${requiredTypes.length} pages.`)
-  }
-
-  const pageTypes = new Set(pages.map((page) => page.pageType))
-
-  for (const pageType of requiredTypes) {
-    if (!pageTypes.has(pageType)) {
-      throw new Error(`The required ${pageType} page is missing from this recap.`)
-    }
-  }
-
-  if (pageTypes.size !== requiredTypes.length) {
-    throw new Error('The recap contains duplicate or unsupported page types.')
-  }
-
-  const overview = getPage(pages, 'player-overview')
-  const statistics = getPage(pages, 'player-statistics')
-  const activity = getPage(pages, 'player-activity')
-  const achievements = getPage(pages, 'player-achievements')
-  const identity = overview.data.player
-
-  if (!identity || !identity.key) {
-    throw new Error('The player identity in the overview page is invalid.')
-  }
-
-  for (const page of pages) {
-    if (
-      page.playerKey !== identity.key ||
-      page.playerUuid !== identity.uuid ||
-      page.playerName !== identity.name
-    ) {
-      throw new Error('The player identity differs between the recap pages.')
-    }
-  }
-
-  return { overview, statistics, activity, achievements, identity }
-}
-
-export async function encodePlayerRecap(pages: StoredPlayerPageData[]): Promise<string> {
+export async function encodePlayerStory(pages: StoredPlayerPageData[]): Promise<string> {
   if (typeof CompressionStream === 'undefined') {
     throw new Error('This browser does not support compressed recap links.')
   }
 
-  const { overview, statistics, activity, achievements, identity } =
-    validateAndGetPages(pages)
-
-  const categories = [...new Set(statistics.data.categories)]
-  const categoryIndexes = new Map(categories.map((category, index) => [category, index]))
-
-  for (const statistic of statistics.data.statistics) {
-    if (!categoryIndexes.has(statistic.category)) {
-      categoryIndexes.set(statistic.category, categories.length)
-      categories.push(statistic.category)
-    }
-  }
-
-  const statisticNames = [...new Set(statistics.data.statistics.map((item) => item.statistic))]
-  const statisticIndexes = new Map(
-    statisticNames.map((statistic, index) => [statistic, index]),
-  )
-
-  const compactStatistics: CompactStatistic[] = statistics.data.statistics.map((item) => [
-    categoryIndexes.get(item.category)!,
-    statisticIndexes.get(item.statistic)!,
-    item.value,
-  ])
-
-  const compactSessions: CompactSession[] = activity.data.sessions.map((session) => [
-    session.joinedAt,
-    session.leftAt,
-    session.durationMs,
-    session.status === 'open' ? 1 : 0,
-  ])
-
-  let previousTimestamp: number | null = null
-  const compactEvents: CompactLogEvent[] = activity.data.logEvents.map((event) => {
-    let timestampDelta: number | null = null
-
-    if (event.timestamp !== null) {
-      timestampDelta = previousTimestamp === null
-        ? event.timestamp
-        : event.timestamp - previousTimestamp
-      previousTimestamp = event.timestamp
-    }
-
-    return [timestampDelta, event.eventType === 'leave' ? 1 : 0]
-  })
-
-  const generatedAt = Math.max(...pages.map((page) => page.generatedAt))
-
-  const payload: PlayerRecapPayload = {
-    f: 'mr',
-    v: 2,
-    g: Number.isFinite(generatedAt) ? generatedAt : Date.now(),
-    p: [identity.key, identity.uuid, identity.name],
-    o: [overview.data.lastActivityAt],
-    s: {
-      c: categories,
-      n: statisticNames,
-      e: compactStatistics,
-      m: statistics.data.minedBlocks,
-      t: statistics.data.playTimeTicks,
-    },
-    a: {
-      t: activity.data.totalSessionDurationMs,
-      v: activity.data.averageSessionDurationMs,
-      l: activity.data.longestSessionDurationMs,
-      u: activity.data.unmatchedLogoutCount,
-      s: compactSessions,
-      e: compactEvents,
-    },
-    h: {
-      t: achievements.data.totalAdvancementCount,
-      c: achievements.data.completedAdvancements.map((item) => item.advancement),
-      i: achievements.data.incompleteAdvancements.map((item) => item.advancement),
-      r: achievements.data.unlockedRecipes.map((item) => item.advancement),
-    },
-  }
-
-  const json = JSON.stringify(payload)
-  const compressedStream = new Blob([json])
+  const payload = createPlayerStoryPayload(pages)
+  const compressedStream = new Blob([JSON.stringify(payload)])
     .stream()
     .pipeThrough(new CompressionStream('gzip'))
   const compressed = new Uint8Array(await new Response(compressedStream).arrayBuffer())
@@ -225,22 +245,69 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function isNullableString(value: unknown): value is string | null {
+  return value === null || typeof value === 'string'
+}
+
 function isNullableNumber(value: unknown): value is number | null {
   return value === null || (typeof value === 'number' && Number.isFinite(value))
 }
 
-function isStringArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((item) => typeof item === 'string')
+function isValidStoryPayload(value: unknown): value is PlayerStoryPayload {
+  if (!isRecord(value) || value.format !== 'miny-recap-story' || value.version !== 1) {
+    return false
+  }
+
+  if (
+    !isRecord(value.player) ||
+    !isNullableString(value.player.uuid) ||
+    !isNullableString(value.player.name) ||
+    !Array.isArray(value.slides) ||
+    value.slides.length !== 4
+  ) {
+    return false
+  }
+
+  const [welcome, blocks, session, advancements] = value.slides
+
+  if (
+    !isRecord(welcome) ||
+    welcome.type !== 'welcome' ||
+    typeof welcome.quote !== 'string' ||
+    !isRecord(blocks) ||
+    blocks.type !== 'top-5-blocks' ||
+    !Array.isArray(blocks.blocks) ||
+    blocks.blocks.length > 5 ||
+    !isRecord(session) ||
+    session.type !== 'longest-session' ||
+    !isNullableNumber(session.durationMs) ||
+    !isNullableNumber(session.joinedAt) ||
+    !isRecord(advancements) ||
+    advancements.type !== 'advancements' ||
+    typeof advancements.completed !== 'number' ||
+    !Number.isInteger(advancements.completed) ||
+    advancements.completed < 0
+  ) {
+    return false
+  }
+
+  return blocks.blocks.every((block) =>
+    isRecord(block) &&
+    typeof block.name === 'string' &&
+    typeof block.count === 'number' &&
+    Number.isFinite(block.count) &&
+    block.count >= 0,
+  )
 }
 
-export async function decodePlayerRecap(encodedPayload: string): Promise<PlayerRecapPayload> {
+export async function decodePlayerStory(encodedPayload: string): Promise<PlayerStoryPayload> {
   if (typeof DecompressionStream === 'undefined') {
     throw new Error('This browser cannot open compressed recap links.')
   }
 
   const encoded = encodedPayload.replace(/^#/, '').trim()
   if (!encoded) {
-    throw new Error('This recap link does not contain a data payload.')
+    throw new Error('This recap link does not contain a story payload.')
   }
 
   let parsed: unknown
@@ -252,88 +319,19 @@ export async function decodePlayerRecap(encodedPayload: string): Promise<PlayerR
     const decompressedStream = new Blob([buffer])
       .stream()
       .pipeThrough(new DecompressionStream('gzip'))
-    const json = await new Response(decompressedStream).text()
-    parsed = JSON.parse(json) as unknown
+    parsed = JSON.parse(await new Response(decompressedStream).text()) as unknown
   } catch {
     throw new Error('The recap payload could not be decoded. The link may be incomplete or damaged.')
   }
 
-  if (!isRecord(parsed) || parsed.f !== 'mr' || parsed.v !== 2) {
-    throw new Error('This recap uses an unsupported data format or version.')
+  if (!isValidStoryPayload(parsed)) {
+    throw new Error('This recap contains invalid or unsupported story data.')
   }
 
-  const player = parsed.p
-  const overview = parsed.o
-  const statistics = parsed.s
-  const activity = parsed.a
-  const achievements = parsed.h
-
-  if (
-    typeof parsed.g !== 'number' ||
-    !Array.isArray(player) || player.length !== 3 ||
-    typeof player[0] !== 'string' ||
-    !(typeof player[1] === 'string' || player[1] === null) ||
-    !(typeof player[2] === 'string' || player[2] === null) ||
-    !Array.isArray(overview) || overview.length !== 1 || !isNullableNumber(overview[0]) ||
-    !isRecord(statistics) ||
-    !isStringArray(statistics.c) ||
-    !isStringArray(statistics.n) ||
-    !Array.isArray(statistics.e) ||
-    typeof statistics.m !== 'number' ||
-    !isNullableNumber(statistics.t) ||
-    !isRecord(activity) ||
-    typeof activity.t !== 'number' ||
-    !isNullableNumber(activity.v) ||
-    !isNullableNumber(activity.l) ||
-    typeof activity.u !== 'number' ||
-    !Array.isArray(activity.s) ||
-    !Array.isArray(activity.e) ||
-    !isRecord(achievements) ||
-    typeof achievements.t !== 'number' ||
-    !isStringArray(achievements.c) ||
-    !isStringArray(achievements.i) ||
-    !isStringArray(achievements.r)
-  ) {
-    throw new Error('The recap payload has an invalid structure.')
-  }
-
-  for (const entry of statistics.e) {
-    if (
-      !Array.isArray(entry) || entry.length !== 3 ||
-      !Number.isInteger(entry[0]) || entry[0] < 0 || entry[0] >= statistics.c.length ||
-      !Number.isInteger(entry[1]) || entry[1] < 0 || entry[1] >= statistics.n.length ||
-      typeof entry[2] !== 'number' || !Number.isFinite(entry[2])
-    ) {
-      throw new Error('The recap contains an invalid statistic entry.')
-    }
-  }
-
-  for (const session of activity.s) {
-    if (
-      !Array.isArray(session) || session.length !== 4 ||
-      !isNullableNumber(session[0]) ||
-      !isNullableNumber(session[1]) ||
-      !isNullableNumber(session[2]) ||
-      (session[3] !== 0 && session[3] !== 1)
-    ) {
-      throw new Error('The recap contains an invalid session entry.')
-    }
-  }
-
-  for (const event of activity.e) {
-    if (
-      !Array.isArray(event) || event.length !== 2 ||
-      !isNullableNumber(event[0]) ||
-      (event[1] !== 0 && event[1] !== 1)
-    ) {
-      throw new Error('The recap contains an invalid activity event.')
-    }
-  }
-
-  return parsed as unknown as PlayerRecapPayload
+  return parsed
 }
 
-export function createPlayerRecapUrl(encodedPayload: string, viewerBaseUrl: string): string {
+export function createPlayerStoryUrl(encodedPayload: string, viewerBaseUrl: string): string {
   const url = new URL(viewerBaseUrl)
   url.hash = encodedPayload
   return url.toString()

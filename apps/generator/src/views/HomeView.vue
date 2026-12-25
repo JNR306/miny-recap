@@ -1,16 +1,19 @@
 <script setup lang="ts">
+import '@oreui-web/vue/styles.css'
 import { computed, ref } from 'vue'
 import { Button } from '@oreui-web/vue/button'
 import { Container } from '@oreui-web/vue/container'
+import { ProgressBar } from '@oreui-web/vue/progress-bar'
 import { Textfield } from '@oreui-web/vue/textfield'
 
-import { createPlayerRecapUrl, encodePlayerRecap } from '../../../../packages/encoding/src'
-import type { StoredPlayerPageData } from '../../../../packages/schemas/src/pages'
+import { createPlayerStoryUrl, encodePlayerStory } from '../../../../packages/encoding/src'
 
 import {
   completePlayerMatching,
-  getImportPageData,
+  getImportPageDataByType,
+  getPlayerPageData,
   importMinecraftData,
+  type ImportProgress,
   type LocalImportSummary,
   type PreparedImportResult,
 } from '../importer/local-database'
@@ -22,6 +25,7 @@ import {
 } from '../importer/minecraft-validation'
 
 type FolderType = 'statistics' | 'logs' | 'advancements'
+type Screen = 'folders' | 'progress' | 'matching' | 'results'
 
 const statisticsInput = ref<HTMLInputElement | null>(null)
 const logsInput = ref<HTMLInputElement | null>(null)
@@ -57,11 +61,13 @@ const validating = ref<Record<FolderType, boolean>>({
   advancements: false,
 })
 
+const screen = ref<Screen>('folders')
 const importing = ref(false)
 const matchingPlayers = ref(false)
-const importProgress = ref('')
-const importError = ref('')
-const matchError = ref('')
+const progressHeading = ref('Preparing import')
+const progressMessage = ref('Starting local import...')
+const progressPercent = ref(0)
+const progressError = ref('')
 const importResult = ref<LocalImportSummary | null>(null)
 const pendingMatch = ref<PreparedImportResult | null>(null)
 const playerNameAssignments = ref<Record<string, string>>({})
@@ -69,14 +75,13 @@ const playerNameAssignments = ref<Record<string, string>>({})
 interface RecapLink {
   playerKey: string
   name: string
-  uuid: string | null
+  uuid: string
   url: string
   payloadSizeBytes: number
 }
 
 const recapLinks = ref<RecapLink[]>([])
-const generatingRecapLinks = ref(false)
-const recapLinkError = ref('')
+const recapLinkNotice = ref('')
 const copiedRecapKey = ref<string | null>(null)
 
 const canCompletePlayerMatching = computed(() => {
@@ -97,105 +102,19 @@ const canCompletePlayerMatching = computed(() => {
 })
 
 function clearImportState() {
-  importProgress.value = ''
-  importError.value = ''
-  matchError.value = ''
+  screen.value = 'folders'
+  importing.value = false
+  matchingPlayers.value = false
+  progressHeading.value = 'Preparing import'
+  progressMessage.value = 'Starting local import...'
+  progressPercent.value = 0
+  progressError.value = ''
   importResult.value = null
   pendingMatch.value = null
   playerNameAssignments.value = {}
   recapLinks.value = []
-  generatingRecapLinks.value = false
-  recapLinkError.value = ''
+  recapLinkNotice.value = ''
   copiedRecapKey.value = null
-}
-
-function getViewerBaseUrl(): string {
-  const configuredViewerUrl = import.meta.env.VITE_RECAP_VIEWER_URL
-
-  if (configuredViewerUrl?.trim()) {
-    return new URL(configuredViewerUrl, window.location.origin).toString()
-  }
-
-  if (import.meta.env.DEV) {
-    return new URL(
-      `${window.location.protocol}//${window.location.hostname}:5174/`,
-    ).toString()
-  }
-
-  const viewerPath = import.meta.env.BASE_URL.replace(/generator\/?$/, '')
-  return new URL(viewerPath || '/', window.location.origin).toString()
-}
-
-function formatPayloadSize(sizeBytes: number): string {
-  if (sizeBytes < 1024) return `${sizeBytes} B`
-  return `${(sizeBytes / 1024).toFixed(1)} KB`
-}
-
-async function generateRecapLinks(importId: string) {
-  generatingRecapLinks.value = true
-  recapLinkError.value = ''
-  recapLinks.value = []
-  copiedRecapKey.value = null
-
-  try {
-    const pageRecords = await getImportPageData(importId)
-    const groupedPages = new Map<string, StoredPlayerPageData[]>()
-
-    for (const page of pageRecords) {
-      const playerPages = groupedPages.get(page.playerKey) ?? []
-      playerPages.push(page)
-      groupedPages.set(page.playerKey, playerPages)
-    }
-
-    if (groupedPages.size === 0) {
-      throw new Error('No player page data was found for this import.')
-    }
-
-    const viewerBaseUrl = getViewerBaseUrl()
-    const generatedLinks: RecapLink[] = []
-
-    for (const [playerKey, pages] of groupedPages) {
-      const overviewPage = pages.find((page) => page.pageType === 'player-overview')
-
-      if (!overviewPage || overviewPage.pageType !== 'player-overview') {
-        throw new Error(`The overview page for ${playerKey} is missing.`)
-      }
-
-      const encodedPayload = await encodePlayerRecap(pages)
-
-      generatedLinks.push({
-        playerKey,
-        name: overviewPage.data.player.name || overviewPage.data.player.uuid || 'Unknown player',
-        uuid: overviewPage.data.player.uuid,
-        url: createPlayerRecapUrl(encodedPayload, viewerBaseUrl),
-        payloadSizeBytes: encodedPayload.length,
-      })
-    }
-
-    if (generatedLinks.length !== importResult.value?.pagePlayerCount) {
-      throw new Error(
-        `Generated ${generatedLinks.length} recap links for ${importResult.value?.pagePlayerCount ?? 0} player identities.`,
-      )
-    }
-
-    recapLinks.value = generatedLinks.sort((a, b) => a.name.localeCompare(b.name))
-  } catch (error) {
-    recapLinkError.value = error instanceof Error
-      ? error.message
-      : 'The recap links could not be generated.'
-  } finally {
-    generatingRecapLinks.value = false
-  }
-}
-
-async function copyRecapLink(recap: RecapLink) {
-  try {
-    await navigator.clipboard.writeText(recap.url)
-    copiedRecapKey.value = recap.playerKey
-  } catch {
-    recapLinkError.value =
-      'The link could not be copied automatically. Open the recap and copy its address from the browser.'
-  }
 }
 
 function openDirectoryPicker(source: FolderType) {
@@ -221,7 +140,6 @@ async function handleDirectoryChange(source: FolderType, event: Event) {
   const files = Array.from(input.files ?? [])
 
   input.value = ''
-
   if (files.length === 0) return
 
   clearImportState()
@@ -239,7 +157,6 @@ async function handleDirectoryChange(source: FolderType, event: Event) {
     }
 
     const result = await validators[source](files)
-
     selectedDirectories.value[source] = result.files
     validationSummaries.value[source] = result.summary
     errors.value[source] = result.error ?? ''
@@ -252,35 +169,121 @@ async function handleDirectoryChange(source: FolderType, event: Event) {
   }
 }
 
-async function finishPlayerMatching() {
-  if (!pendingMatch.value || !canCompletePlayerMatching.value) return
+function updateImportProgress(progress: ImportProgress) {
+  progressMessage.value = progress.message
 
+  if (progress.totalFiles > 0) {
+    const completedRatio = progress.completedFiles / progress.totalFiles
+    // File-level progress is intentionally approximate because JSON and log file sizes vary.
+    progressPercent.value = Math.max(
+      progressPercent.value,
+      Math.min(48, Math.round(4 + completedRatio * 44)),
+    )
+  }
+}
+
+function getViewerBaseUrl(): string {
+  const configuredViewerUrl = import.meta.env.VITE_RECAP_VIEWER_URL
+
+  if (configuredViewerUrl?.trim()) {
+    return new URL(configuredViewerUrl, window.location.origin).toString()
+  }
+
+  if (import.meta.env.DEV) {
+    return new URL(`${window.location.protocol}//${window.location.hostname}:5174/`).toString()
+  }
+
+  const viewerPath = import.meta.env.BASE_URL.replace(/generator\/?$/, '')
+  return new URL(viewerPath || '/', window.location.origin).toString()
+}
+
+function formatPayloadSize(sizeBytes: number): string {
+  if (sizeBytes < 1024) return `${sizeBytes} B`
+  return `${(sizeBytes / 1024).toFixed(1)} KB`
+}
+
+async function generateRecapLinks(importId: string) {
+  progressHeading.value = 'Creating player stories'
+  progressMessage.value = 'Preparing compact story highlights...'
+  progressPercent.value = Math.max(progressPercent.value, 90)
+  recapLinks.value = []
+  recapLinkNotice.value = ''
+  copiedRecapKey.value = null
+
+  const overviewPages = await getImportPageDataByType(importId, 'player-overview')
+  const matchedPlayers = overviewPages.filter(
+    (page) => page.pageType === 'player-overview' && page.playerUuid !== null,
+  )
+
+  if (matchedPlayers.length === 0) {
+    recapLinkNotice.value =
+      'No UUID-backed player identities were found. Log-only identities cannot be matched reliably to statistics and advancements.'
+    progressPercent.value = 100
+    return
+  }
+
+  const viewerBaseUrl = getViewerBaseUrl()
+  const generatedLinks: RecapLink[] = []
+
+  for (let index = 0; index < matchedPlayers.length; index += 1) {
+    const overviewPage = matchedPlayers[index]!
+    if (overviewPage.pageType !== 'player-overview' || !overviewPage.playerUuid) continue
+
+    progressMessage.value = `Creating story for ${overviewPage.playerName || overviewPage.playerUuid}...`
+    const pages = await getPlayerPageData(importId, overviewPage.playerKey)
+    const encodedPayload = await encodePlayerStory(pages)
+
+    generatedLinks.push({
+      playerKey: overviewPage.playerKey,
+      name: overviewPage.playerName || overviewPage.playerUuid,
+      uuid: overviewPage.playerUuid,
+      url: createPlayerStoryUrl(encodedPayload, viewerBaseUrl),
+      payloadSizeBytes: new TextEncoder().encode(encodedPayload).length,
+    })
+
+    progressPercent.value = 90 + Math.round(((index + 1) / matchedPlayers.length) * 10)
+  }
+
+  recapLinks.value = generatedLinks.sort((a, b) => a.name.localeCompare(b.name))
+  progressPercent.value = 100
+  progressMessage.value = `Created ${generatedLinks.length.toLocaleString()} player stories.`
+}
+
+async function completeImport(importId: string, assignments: Record<string, string>) {
   matchingPlayers.value = true
-  matchError.value = ''
-  importError.value = ''
-  importProgress.value = 'Generating player pages...'
+  progressError.value = ''
+  progressHeading.value = 'Analyzing player data'
+  progressMessage.value = 'Generating the four story highlights for each player...'
+  progressPercent.value = Math.max(progressPercent.value, 50)
 
   try {
     const completedImport = await completePlayerMatching(
-      pendingMatch.value.summary.importId,
-      playerNameAssignments.value,
+      importId,
+      assignments,
       (progress) => {
-        importProgress.value = progress.message
+        progressMessage.value = progress.message
+
+        const identityProgress = progress.message.match(/(\d+) of (\d+) identities completed/i)
+
+        if (identityProgress) {
+          const completed = Number(identityProgress[1])
+          const total = Number(identityProgress[2])
+          const ratio = total > 0 ? completed / total : 1
+          progressPercent.value = Math.max(
+            progressPercent.value,
+            Math.min(88, Math.round(52 + ratio * 36)),
+          )
+        } else if (progress.message.startsWith('Analysis complete')) {
+          progressPercent.value = Math.max(progressPercent.value, 88)
+        }
       },
     )
 
     importResult.value = completedImport
     pendingMatch.value = null
     playerNameAssignments.value = {}
-    importProgress.value = 'Compressing player data and creating recap links...'
     await generateRecapLinks(completedImport.importId)
-    importProgress.value = ''
-  } catch (error) {
-    importProgress.value = ''
-    matchError.value =
-      error instanceof Error
-        ? error.message
-        : 'Player matching or page analysis failed. Please try again.'
+    screen.value = 'results'
   } finally {
     matchingPlayers.value = false
   }
@@ -296,14 +299,16 @@ async function startImport() {
   }
 
   importing.value = true
-  importProgress.value = 'Preparing the local database...'
-  importError.value = ''
-  matchError.value = ''
+  screen.value = 'progress'
+  progressHeading.value = 'Importing Minecraft data'
+  progressMessage.value = 'Reading the selected folders...'
+  progressPercent.value = 0
+  progressError.value = ''
   importResult.value = null
   pendingMatch.value = null
   playerNameAssignments.value = {}
   recapLinks.value = []
-  recapLinkError.value = ''
+  recapLinkNotice.value = ''
   copiedRecapKey.value = null
 
   try {
@@ -313,129 +318,96 @@ async function startImport() {
         advancements: selectedDirectories.value.advancements,
         logs: selectedDirectories.value.logs,
       },
-      (progress) => {
-        importProgress.value = progress.message
-      },
+      updateImportProgress,
     )
 
     pendingMatch.value = preparedImport
     playerNameAssignments.value = Object.fromEntries(
       preparedImport.unmatchedPlayers.map((player) => [player.uuid, '']),
     )
-    importProgress.value = ''
 
-    if (preparedImport.unmatchedPlayers.length === 0) {
-      await finishPlayerMatching()
+    if (preparedImport.unmatchedPlayers.length > 0) {
+      screen.value = 'matching'
+      return
     }
+
+    await completeImport(preparedImport.summary.importId, {})
   } catch (error) {
-    importProgress.value = ''
-    const message =
-      error instanceof Error
-        ? error.message
-        : 'The data could not be imported. Please check the selected folders and try again.'
-
-    if (pendingMatch.value) {
-      matchError.value = message
-    } else {
-      importError.value = message
-    }
+    progressError.value = error instanceof Error
+      ? error.message
+      : 'The import or analysis failed. Please try again.'
   } finally {
     importing.value = false
   }
+}
+
+async function continuePlayerMatching() {
+  if (!pendingMatch.value || !canCompletePlayerMatching.value) return
+
+  screen.value = 'progress'
+
+  try {
+    await completeImport(
+      pendingMatch.value.summary.importId,
+      playerNameAssignments.value,
+    )
+  } catch (error) {
+    progressError.value = error instanceof Error
+      ? error.message
+      : 'Player analysis failed. You can retry without importing the folders again.'
+  }
+}
+
+async function retryProgress() {
+  progressError.value = ''
+
+  if (pendingMatch.value) {
+    try {
+      await completeImport(
+        pendingMatch.value.summary.importId,
+        playerNameAssignments.value,
+      )
+    } catch (error) {
+      progressError.value = error instanceof Error
+        ? error.message
+        : 'Player analysis failed. Please try again.'
+    }
+    return
+  }
+
+  if (importResult.value) {
+    try {
+      await generateRecapLinks(importResult.value.importId)
+      screen.value = 'results'
+    } catch (error) {
+      progressError.value = error instanceof Error
+        ? error.message
+        : 'The recap links could not be generated.'
+    }
+    return
+  }
+
+  await startImport()
+}
+
+async function copyRecapLink(recap: RecapLink) {
+  try {
+    await navigator.clipboard.writeText(recap.url)
+    copiedRecapKey.value = recap.playerKey
+  } catch {
+    recapLinkNotice.value =
+      'The link could not be copied automatically. Open the story and copy its address from the browser.'
+  }
+}
+
+function startNewImport() {
+  clearImportState()
 }
 </script>
 
 <template>
   <main class="page">
-    <section v-if="pendingMatch" class="content matching-content">
-      <h1>Match player identities</h1>
-
-      <p class="privacy-note">
-        Matching is performed locally using the selected Minecraft data. No files or player names
-        are uploaded. Names found in the logs are offered as suggestions; you can also enter a name
-        manually.
-      </p>
-
-      <p class="matching-summary">
-        {{
-          pendingMatch.summary.playerCount - pendingMatch.unmatchedPlayers.length
-        }} players were matched automatically.
-        <template v-if="pendingMatch.unmatchedPlayers.length > 0">
-          {{ pendingMatch.unmatchedPlayers.length }} UUID-based
-          {{ pendingMatch.unmatchedPlayers.length === 1 ? 'player still needs' : 'players still need' }}
-          a name assignment before analysis can continue.
-        </template>
-        <template v-else>
-          All player UUIDs have been matched. Continue to generate the player pages.
-        </template>
-      </p>
-
-      <Container variant="dark" class="matching-panel">
-        <Container
-          v-for="player in pendingMatch.unmatchedPlayers"
-          :key="player.uuid"
-          variant="light"
-          class="player-match-row"
-        >
-          <div class="player-match-details">
-            <span class="player-match-label">Player UUID</span>
-            <code>{{ player.uuid }}</code>
-          </div>
-
-          <div class="player-match-input">
-            <Textfield
-              :id="`player-name-${player.uuid}`"
-              v-model="playerNameAssignments[player.uuid]"
-              label="Player name"
-              max-length="32"
-              list="detected-player-names"
-              autocomplete="off"
-              placeholder="Select a detected name or enter one"
-            />
-          </div>
-        </Container>
-      </Container>
-
-      <datalist id="detected-player-names">
-        <option
-          v-for="name in pendingMatch.availablePlayerNames"
-          :key="name.toLocaleLowerCase('en-US')"
-          :value="name"
-        />
-      </datalist>
-
-      <p v-if="pendingMatch.availablePlayerNames.length > 0" class="matching-hint">
-        {{ pendingMatch.availablePlayerNames.length }} distinct player names were found in the
-        selected logs. Start typing to choose one, or enter a name that does not appear there.
-      </p>
-      <p v-else class="matching-hint">
-        No player names could be extracted from the selected logs. Enter the names manually.
-      </p>
-      <p class="matching-hint">
-        Each UUID must have a different name. The same name cannot safely identify multiple UUIDs.
-      </p>
-
-      <p v-if="importProgress" class="validation-progress" role="status" aria-live="polite">
-        {{ importProgress }}
-      </p>
-      <p v-if="matchError" class="error" role="alert">
-        {{ matchError }}
-      </p>
-
-      <div class="import-actions">
-        <Button
-          type="button"
-          class="import-button"
-          :disabled="importing || !canCompletePlayerMatching"
-          :loading="matchingPlayers"
-          @click="finishPlayerMatching"
-        >
-          Continue to analysis
-        </Button>
-      </div>
-    </section>
-
-    <section v-else class="content">
+    <section v-if="screen === 'folders'" class="content">
       <h1>Select data folders</h1>
 
       <p class="privacy-note">
@@ -485,15 +457,12 @@ async function startImport() {
             <p v-if="validating.statistics" class="validation-progress" aria-live="polite">
               Checking folder structure and files...
             </p>
-
             <p v-else-if="validationSummaries.statistics" class="selected">
               {{ validationSummaries.statistics }}
             </p>
-
             <p v-if="warnings.statistics" class="validation-warning" role="status">
               {{ warnings.statistics }}
             </p>
-
             <p v-if="errors.statistics" class="error" role="alert">
               {{ errors.statistics }}
             </p>
@@ -508,7 +477,6 @@ async function startImport() {
             >
               {{ selectedDirectories.statistics.length > 0 ? 'Change folder' : 'Select folder' }}
             </Button>
-
             <Button
               v-if="selectedDirectories.statistics.length > 0"
               type="button"
@@ -534,22 +502,15 @@ async function startImport() {
               <code>&lt;world&gt;/advancements/</code> (older)
             </div>
 
-            <p
-              v-if="validating.advancements"
-              class="validation-progress"
-              aria-live="polite"
-            >
+            <p v-if="validating.advancements" class="validation-progress" aria-live="polite">
               Checking folder structure and files...
             </p>
-
             <p v-else-if="validationSummaries.advancements" class="selected">
               {{ validationSummaries.advancements }}
             </p>
-
             <p v-if="warnings.advancements" class="validation-warning" role="status">
               {{ warnings.advancements }}
             </p>
-
             <p v-if="errors.advancements" class="error" role="alert">
               {{ errors.advancements }}
             </p>
@@ -568,7 +529,6 @@ async function startImport() {
                   : 'Select folder'
               }}
             </Button>
-
             <Button
               v-if="selectedDirectories.advancements.length > 0"
               type="button"
@@ -596,15 +556,12 @@ async function startImport() {
             <p v-if="validating.logs" class="validation-progress" aria-live="polite">
               Checking folder structure and log files...
             </p>
-
             <p v-else-if="validationSummaries.logs" class="selected">
               {{ validationSummaries.logs }}
             </p>
-
             <p v-if="warnings.logs" class="validation-warning" role="status">
               {{ warnings.logs }}
             </p>
-
             <p v-if="errors.logs" class="error" role="alert">
               {{ errors.logs }}
             </p>
@@ -619,7 +576,6 @@ async function startImport() {
             >
               {{ selectedDirectories.logs.length > 0 ? 'Change folder' : 'Select folder' }}
             </Button>
-
             <Button
               v-if="selectedDirectories.logs.length > 0"
               type="button"
@@ -634,84 +590,6 @@ async function startImport() {
         </Container>
       </Container>
 
-      <p v-if="importProgress" class="validation-progress" role="status" aria-live="polite">
-        {{ importProgress }}
-      </p>
-
-      <p v-if="importResult" class="selected" role="status">
-        Import and analysis complete. Stored {{ importResult.playerCount.toLocaleString() }}
-        UUID-based players, {{ importResult.statisticsEntries.toLocaleString() }} statistic
-        entries, {{ importResult.advancementEntries.toLocaleString() }} advancement and recipe
-        entries, and {{ importResult.logEventCount.toLocaleString() }} login/logout events.
-        Generated {{ importResult.generatedPageCount.toLocaleString() }} page datasets for
-        {{ importResult.pagePlayerCount.toLocaleString() }} player identities.
-      </p>
-
-      <section v-if="importResult" class="recap-results">
-        <h2>Generated player recaps</h2>
-        <p class="recap-results-description">
-          Each recap contains the four pages for one player. The data is compressed locally and
-          stored directly in the link.
-        </p>
-
-        <p v-if="generatingRecapLinks" class="validation-progress" role="status">
-          Compressing player data and creating recap links...
-        </p>
-
-        <p v-if="recapLinkError" class="error" role="alert">
-          {{ recapLinkError }}
-        </p>
-
-        <Container v-if="recapLinks.length > 0" variant="dark" class="recap-link-list">
-          <Container
-            v-for="recap in recapLinks"
-            :key="recap.playerKey"
-            variant="light"
-            class="recap-link-row"
-          >
-            <div class="recap-player-details">
-              <strong>{{ recap.name }}</strong>
-              <code v-if="recap.uuid">{{ recap.uuid }}</code>
-              <span v-else>Log-only identity</span>
-              <span class="recap-payload-size">
-                Compressed payload: {{ formatPayloadSize(recap.payloadSizeBytes) }}
-              </span>
-            </div>
-
-            <div class="recap-link-actions">
-              <Button
-                :href="recap.url"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                Open recap
-              </Button>
-              <Button
-                type="button"
-                color="secondary"
-                @click="copyRecapLink(recap)"
-              >
-                {{ copiedRecapKey === recap.playerKey ? 'Copied' : 'Copy link' }}
-              </Button>
-            </div>
-          </Container>
-        </Container>
-
-        <Button
-          v-if="recapLinkError && recapLinks.length === 0"
-          type="button"
-          color="secondary"
-          :loading="generatingRecapLinks"
-          @click="generateRecapLinks(importResult.importId)"
-        >
-          Retry link generation
-        </Button>
-      </section>
-
-      <p v-if="importError" class="error" role="alert">
-        {{ importError }}
-      </p>
-
       <div class="import-actions">
         <Button
           type="button"
@@ -719,8 +597,6 @@ async function startImport() {
           :disabled="
             importing ||
             matchingPlayers ||
-            importResult !== null ||
-            pendingMatch !== null ||
             selectedDirectories.statistics.length === 0 ||
             validating.statistics ||
             validating.advancements ||
@@ -729,15 +605,209 @@ async function startImport() {
           :loading="importing"
           @click="startImport"
         >
-          {{ importResult ? 'Imported' : 'Import & Analyse' }}
+          Import &amp; Analyse
         </Button>
+      </div>
+    </section>
+
+    <section v-else-if="screen === 'progress'" class="content progress-content" aria-live="polite">
+      <h1>{{ progressHeading }}</h1>
+      <p class="privacy-note">
+        Your Minecraft data is being processed locally in this browser. Nothing is uploaded.
+      </p>
+
+      <Container variant="dark" class="progress-panel">
+        <div class="import-progress-track">
+          <ProgressBar
+            class="import-progress-bar"
+            :value="progressPercent"
+            :max="100"
+            variant="plain"
+            aria-label="Import progress"
+          />
+        </div>
+        <p class="progress-message">{{ progressMessage }}</p>
+        <p v-if="progressError" class="error" role="alert">{{ progressError }}</p>
+
+        <div v-if="progressError" class="progress-actions">
+          <Button type="button" @click="retryProgress">Try again</Button>
+          <Button type="button" color="secondary" @click="startNewImport">
+            Back to folders
+          </Button>
+        </div>
+      </Container>
+    </section>
+
+    <section v-else-if="screen === 'matching' && pendingMatch" class="content matching-content">
+      <h1>Match player identities</h1>
+
+      <p class="privacy-note">
+        Some player UUIDs could not be matched automatically. Select a detected name or enter the
+        correct name manually. Matching stays local in your browser.
+      </p>
+
+      <p class="matching-summary">
+        {{ pendingMatch.summary.playerCount - pendingMatch.unmatchedPlayers.length }} players were
+        matched automatically. {{ pendingMatch.unmatchedPlayers.length }} UUID-based
+        {{ pendingMatch.unmatchedPlayers.length === 1 ? 'player needs' : 'players need' }} a name
+        assignment before analysis can continue.
+      </p>
+
+      <Container variant="dark" class="matching-panel">
+        <Container
+          v-for="player in pendingMatch.unmatchedPlayers"
+          :key="player.uuid"
+          variant="light"
+          class="player-match-row"
+        >
+          <div class="player-match-details">
+            <span class="player-match-label">Player UUID</span>
+            <code>{{ player.uuid }}</code>
+          </div>
+          <div class="player-match-input">
+            <Textfield
+              :id="`player-name-${player.uuid}`"
+              v-model="playerNameAssignments[player.uuid]"
+              label="Player name"
+              :max-length="32"
+              list="detected-player-names"
+              autocomplete="off"
+              placeholder="Select a detected name or enter one"
+            />
+          </div>
+        </Container>
+      </Container>
+
+      <datalist id="detected-player-names">
+        <option
+          v-for="name in pendingMatch.availablePlayerNames"
+          :key="name.toLocaleLowerCase('en-US')"
+          :value="name"
+        />
+      </datalist>
+
+      <p v-if="pendingMatch.availablePlayerNames.length > 0" class="matching-hint">
+        {{ pendingMatch.availablePlayerNames.length }} distinct names were found in the selected
+        logs. You can also enter a name that does not appear there.
+      </p>
+      <p v-else class="matching-hint">
+        No player names could be extracted from the selected logs. Enter the names manually.
+      </p>
+      <p class="matching-hint">
+        Each UUID must have a different name. The same name cannot safely identify multiple UUIDs.
+      </p>
+
+      <div class="import-actions">
+        <Button
+          type="button"
+          class="import-button"
+          :disabled="!canCompletePlayerMatching"
+          @click="continuePlayerMatching"
+        >
+          Continue
+        </Button>
+        <Button type="button" color="secondary" @click="startNewImport">
+          Back to folders
+        </Button>
+      </div>
+    </section>
+
+    <section v-else-if="screen === 'results' && importResult" class="content results-content">
+      <h1>Generated player stories</h1>
+      <p class="privacy-note">
+        Analysis is complete. Each link contains only the player's identity and four compact story
+        highlights, not the complete statistics.
+      </p>
+
+      <p v-if="recapLinkNotice" class="validation-warning" role="status">
+        {{ recapLinkNotice }}
+      </p>
+
+      <Container v-if="recapLinks.length > 0" variant="dark" class="recap-link-list">
+        <Container
+          v-for="recap in recapLinks"
+          :key="recap.playerKey"
+          variant="light"
+          class="recap-link-row"
+        >
+          <div class="recap-player-details">
+            <strong>{{ recap.name }}</strong>
+            <code>{{ recap.uuid }}</code>
+            <span>Story payload: {{ formatPayloadSize(recap.payloadSizeBytes) }}</span>
+          </div>
+          <div class="recap-link-actions">
+            <Button :href="recap.url" target="_blank" rel="noopener noreferrer">
+              Open story
+            </Button>
+            <Button type="button" color="secondary" @click="copyRecapLink(recap)">
+              {{ copiedRecapKey === recap.playerKey ? 'Copied' : 'Copy link' }}
+            </Button>
+          </div>
+        </Container>
+      </Container>
+
+      <p v-else-if="!recapLinkNotice" class="validation-progress">
+        No player stories were generated.
+      </p>
+
+      <div class="results-summary">
+        <span>{{ importResult.pagePlayerCount.toLocaleString() }} player identities analyzed</span>
+        <span>{{ recapLinks.length.toLocaleString() }} shareable stories generated</span>
+      </div>
+
+      <div class="import-actions">
+        <Button type="button" @click="startNewImport">New import</Button>
       </div>
     </section>
   </main>
 </template>
 
 <style scoped>
-.matching-content {
+.progress-content {
+  width: 100%;
+}
+
+.progress-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 22px;
+}
+
+.import-progress-track {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 12px;
+}
+
+.import-progress-bar {
+  display: block;
+  width: 100%;
+  --ore-progress-bar-unit: 8px;
+  --ore-progress-bar-frame: rgba(255, 255, 255, 0.18);
+  --ore-progress-bar-fill: var(--ore-color-primary-background, #78a94b);
+}
+
+:deep(.import-progress-bar.ore-progress-bar-track),
+:deep(.import-progress-bar .ore-progress-bar-track) {
+  display: block;
+  width: 100%;
+  min-height: 12px;
+}
+
+.progress-message {
+  min-height: 1.5em;
+}
+
+.progress-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.matching-content,
+.results-content {
   width: 100%;
 }
 
@@ -748,8 +818,8 @@ async function startImport() {
 .matching-panel {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px;
+  gap: 0;
+  padding: 0;
 }
 
 .player-match-row {
@@ -758,6 +828,10 @@ async function startImport() {
   justify-content: space-between;
   gap: 20px;
   padding: 16px;
+}
+
+.player-match-row + .player-match-row {
+  border-top: 2px solid var(--ore-container-divider, rgba(0, 0, 0, 0.16));
 }
 
 .player-match-details,
@@ -788,25 +862,6 @@ async function startImport() {
   opacity: 0.8;
 }
 
-@media (max-width: 640px) {
-  .player-match-row {
-    align-items: stretch;
-    flex-direction: column;
-    gap: 12px;
-  }
-
-  .player-match-input {
-    max-width: none;
-  }
-}
-
-.recap-results {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  margin-top: 28px;
-}
-
 .recap-results-description {
   max-width: 760px;
 }
@@ -814,8 +869,8 @@ async function startImport() {
 .recap-link-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px;
+  gap: 0 !important;
+  padding: 0;
 }
 
 .recap-link-row {
@@ -823,7 +878,11 @@ async function startImport() {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 14px;
+  padding: 14px 16px;
+}
+
+.recap-link-row + .recap-link-row {
+  border-top: 2px solid var(--ore-container-divider, rgba(0, 0, 0, 0.16));
 }
 
 .recap-player-details {
@@ -842,14 +901,30 @@ async function startImport() {
 .recap-link-actions {
   display: flex;
   flex-shrink: 0;
+  align-items: center;
   flex-wrap: wrap;
   gap: 8px;
 }
 
+.results-summary {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 20px;
+  margin-top: 12px;
+  opacity: 0.8;
+  font-size: 0.9rem;
+}
+
 @media (max-width: 640px) {
+  .player-match-row,
   .recap-link-row {
     align-items: stretch;
     flex-direction: column;
+  }
+
+  .player-match-input {
+    max-width: none;
   }
 
   .recap-link-actions {
