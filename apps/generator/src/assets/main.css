@@ -60,7 +60,7 @@ h1 {
 .selection-panel {
   width: 100%;
   --ore-container-padding: 18px;
-  --ore-container-gap: 14px;
+  --ore-container-gap: 0;
 }
 
 .source-panel {
@@ -114,11 +114,6 @@ h1 {
   font-size: 1em;
 }
 
-.source-divider {
-  width: 100%;
-  margin: 0;
-}
-
 .directory-input {
   position: absolute;
   width: 1px;
@@ -127,8 +122,17 @@ h1 {
   clip-path: inset(50%);
 }
 
-.select-button {
+.source-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
   flex-shrink: 0;
+}
+
+.select-button,
+.remove-button {
+  width: 100%;
   min-width: 148px;
 }
 
@@ -190,7 +194,6 @@ h1 {
 
   .selection-panel {
     --ore-container-padding: 12px;
-    --ore-container-gap: 10px;
   }
 
   .source-panel {
@@ -199,8 +202,14 @@ h1 {
     --ore-container-padding: 16px;
   }
 
-  .select-button {
+  .source-actions {
     justify-self: start;
+    width: 100%;
+    max-width: 180px;
+  }
+
+  .select-button,
+  .remove-button {
     min-width: 136px;
   }
 }

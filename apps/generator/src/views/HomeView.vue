@@ -2,7 +2,6 @@
 import { ref } from 'vue'
 import { Button } from '@oreui-web/vue/button'
 import { Container } from '@oreui-web/vue/container'
-import { Divider } from '@oreui-web/vue/divider'
 
 import {
   validateAdvancementsDirectory,
@@ -54,6 +53,13 @@ function openDirectoryPicker(source: FolderType) {
   }
 
   inputs[source]?.click()
+}
+
+function removeDirectory(source: FolderType) {
+  selectedDirectories.value[source] = []
+  validationSummaries.value[source] = ''
+  errors.value[source] = ''
+  warnings.value[source] = ''
 }
 
 async function handleDirectoryChange(source: FolderType, event: Event) {
@@ -158,17 +164,27 @@ async function handleDirectoryChange(source: FolderType, event: Event) {
             </p>
           </div>
 
-          <Button
-            type="button"
-            class="select-button"
-            :disabled="validating.statistics"
-            @click="openDirectoryPicker('statistics')"
-          >
-            Select folder
-          </Button>
-        </Container>
+          <div class="source-actions">
+            <Button
+              type="button"
+              class="select-button"
+              :disabled="validating.statistics"
+              @click="openDirectoryPicker('statistics')"
+            >
+              {{ selectedDirectories.statistics.length > 0 ? 'Change folder' : 'Select folder' }}
+            </Button>
 
-        <Divider class="source-divider" />
+            <Button
+              v-if="selectedDirectories.statistics.length > 0"
+              type="button"
+              color="secondary"
+              class="remove-button"
+              @click="removeDirectory('statistics')"
+            >
+              Remove folder
+            </Button>
+          </div>
+        </Container>
 
         <Container variant="light" class="source-panel">
           <div class="source-details">
@@ -203,17 +219,27 @@ async function handleDirectoryChange(source: FolderType, event: Event) {
             </p>
           </div>
 
-          <Button
-            type="button"
-            class="select-button"
-            :disabled="validating.advancements"
-            @click="openDirectoryPicker('advancements')"
-          >
-            Select folder
-          </Button>
-        </Container>
+          <div class="source-actions">
+            <Button
+              type="button"
+              class="select-button"
+              :disabled="validating.advancements"
+              @click="openDirectoryPicker('advancements')"
+            >
+              {{ selectedDirectories.advancements.length > 0 ? 'Change folder' : 'Select folder' }}
+            </Button>
 
-        <Divider class="source-divider" />
+            <Button
+              v-if="selectedDirectories.advancements.length > 0"
+              type="button"
+              color="secondary"
+              class="remove-button"
+              @click="removeDirectory('advancements')"
+            >
+              Remove folder
+            </Button>
+          </div>
+        </Container>
 
         <Container variant="light" class="source-panel">
           <div class="source-details">
@@ -243,14 +269,26 @@ async function handleDirectoryChange(source: FolderType, event: Event) {
             </p>
           </div>
 
-          <Button
-            type="button"
-            class="select-button"
-            :disabled="validating.logs"
-            @click="openDirectoryPicker('logs')"
-          >
-            Select folder
-          </Button>
+          <div class="source-actions">
+            <Button
+              type="button"
+              class="select-button"
+              :disabled="validating.logs"
+              @click="openDirectoryPicker('logs')"
+            >
+              {{ selectedDirectories.logs.length > 0 ? 'Change folder' : 'Select folder' }}
+            </Button>
+
+            <Button
+              v-if="selectedDirectories.logs.length > 0"
+              type="button"
+              color="secondary"
+              class="remove-button"
+              @click="removeDirectory('logs')"
+            >
+              Remove folder
+            </Button>
+          </div>
         </Container>
       </Container>
     </section>
