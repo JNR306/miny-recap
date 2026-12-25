@@ -4,6 +4,12 @@ import { Button } from '@oreui-web/vue/button'
 import { Container } from '@oreui-web/vue/container'
 import { Divider } from '@oreui-web/vue/divider'
 
+import {
+  validateAdvancementsDirectory,
+  validateLogsDirectory,
+  validateStatisticsDirectory,
+} from '../importer/minecraft-validation'
+
 type FolderType = 'statistics' | 'logs' | 'advancements'
 
 const statisticsInput = ref<HTMLInputElement | null>(null)
@@ -16,10 +22,28 @@ const selectedDirectories = ref<Record<FolderType, File[]>>({
   advancements: [],
 })
 
+const validationSummaries = ref<Record<FolderType, string>>({
+  statistics: '',
+  logs: '',
+  advancements: '',
+})
+
 const errors = ref<Record<FolderType, string>>({
   statistics: '',
   logs: '',
   advancements: '',
+})
+
+const warnings = ref<Record<FolderType, string>>({
+  statistics: '',
+  logs: '',
+  advancements: '',
+})
+
+const validating = ref<Record<FolderType, boolean>>({
+  statistics: false,
+  logs: false,
+  advancements: false,
 })
 
 function openDirectoryPicker(source: FolderType) {
@@ -32,7 +56,7 @@ function openDirectoryPicker(source: FolderType) {
   inputs[source]?.click()
 }
 
-function handleDirectoryChange(source: FolderType, event: Event) {
+async function handleDirectoryChange(source: FolderType, event: Event) {
   const input = event.target as HTMLInputElement
   const files = Array.from(input.files ?? [])
 
@@ -40,32 +64,31 @@ function handleDirectoryChange(source: FolderType, event: Event) {
 
   if (files.length === 0) return
 
-  const isRelevantFile = {
-    statistics: (file: File) => file.name.toLowerCase().endsWith('.json'),
-    logs: (file: File) => /\.log(?:\.gz)?$/i.test(file.name),
-    advancements: (file: File) => file.name.toLowerCase().endsWith('.json'),
-  }
+  selectedDirectories.value[source] = []
+  validationSummaries.value[source] = ''
+  errors.value[source] = ''
+  warnings.value[source] = ''
+  validating.value[source] = true
 
-  const relevantFiles = files.filter(isRelevantFile[source])
-
-  if (relevantFiles.length === 0) {
-    const messages = {
-      statistics: 'No statistics JSON files found in this folder.',
-      logs: 'No log files found in this folder.',
-      advancements: 'No advancement JSON files found in this folder.',
+  try {
+    const validators = {
+      statistics: validateStatisticsDirectory,
+      logs: validateLogsDirectory,
+      advancements: validateAdvancementsDirectory,
     }
 
-    errors.value[source] = messages[source]
-    return
+    const result = await validators[source](files)
+
+    selectedDirectories.value[source] = result.files
+    validationSummaries.value[source] = result.summary
+    errors.value[source] = result.error ?? ''
+    warnings.value[source] = result.warning ?? ''
+  } catch {
+    errors.value[source] =
+      'The selected folder could not be read. Please check its contents and try again.'
+  } finally {
+    validating.value[source] = false
   }
-
-  selectedDirectories.value[source] = relevantFiles
-  errors.value[source] = ''
-}
-
-function getFolderName(files: File[]) {
-  const relativePath = files[0]?.webkitRelativePath
-  return relativePath?.split('/')[0] || 'Selected folder'
 }
 </script>
 
@@ -113,9 +136,16 @@ function getFolderName(files: File[]) {
               <code>&lt;world&gt;/stats/</code> (older)
             </div>
 
-            <p v-if="selectedDirectories.statistics.length" class="selected">
-              {{ getFolderName(selectedDirectories.statistics) }}
-              · {{ selectedDirectories.statistics.length }} files
+            <p v-if="validating.statistics" class="validation-progress" aria-live="polite">
+              Checking folder structure and files...
+            </p>
+
+            <p v-else-if="validationSummaries.statistics" class="selected">
+              {{ validationSummaries.statistics }}
+            </p>
+
+            <p v-if="warnings.statistics" class="validation-warning" role="status">
+              {{ warnings.statistics }}
             </p>
 
             <p v-if="errors.statistics" class="error" role="alert">
@@ -126,6 +156,7 @@ function getFolderName(files: File[]) {
           <Button
             type="button"
             class="select-button"
+            :disabled="validating.statistics"
             @click="openDirectoryPicker('statistics')"
           >
             Select folder
@@ -145,9 +176,16 @@ function getFolderName(files: File[]) {
               <code>logs/</code>
             </div>
 
-            <p v-if="selectedDirectories.logs.length" class="selected">
-              {{ getFolderName(selectedDirectories.logs) }}
-              · {{ selectedDirectories.logs.length }} files
+            <p v-if="validating.logs" class="validation-progress" aria-live="polite">
+              Checking folder structure and log files...
+            </p>
+
+            <p v-else-if="validationSummaries.logs" class="selected">
+              {{ validationSummaries.logs }}
+            </p>
+
+            <p v-if="warnings.logs" class="validation-warning" role="status">
+              {{ warnings.logs }}
             </p>
 
             <p v-if="errors.logs" class="error" role="alert">
@@ -158,6 +196,7 @@ function getFolderName(files: File[]) {
           <Button
             type="button"
             class="select-button"
+            :disabled="validating.logs"
             @click="openDirectoryPicker('logs')"
           >
             Select folder
@@ -178,9 +217,20 @@ function getFolderName(files: File[]) {
               <code>&lt;world&gt;/advancements/</code> (older)
             </div>
 
-            <p v-if="selectedDirectories.advancements.length" class="selected">
-              {{ getFolderName(selectedDirectories.advancements) }}
-              · {{ selectedDirectories.advancements.length }} files
+            <p
+              v-if="validating.advancements"
+              class="validation-progress"
+              aria-live="polite"
+            >
+              Checking folder structure and files...
+            </p>
+
+            <p v-else-if="validationSummaries.advancements" class="selected">
+              {{ validationSummaries.advancements }}
+            </p>
+
+            <p v-if="warnings.advancements" class="validation-warning" role="status">
+              {{ warnings.advancements }}
             </p>
 
             <p v-if="errors.advancements" class="error" role="alert">
@@ -191,6 +241,7 @@ function getFolderName(files: File[]) {
           <Button
             type="button"
             class="select-button"
+            :disabled="validating.advancements"
             @click="openDirectoryPicker('advancements')"
           >
             Select folder

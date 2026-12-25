@@ -133,6 +133,26 @@ h1 {
   overflow-wrap: anywhere;
 }
 
+.validation-progress {
+  margin: 10px 0 0;
+  color: var(--ore-color-neutral-text-dim);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.validation-warning {
+  display: inline-block;
+  max-width: 100%;
+  margin: 10px 0 0;
+  padding: 8px 12px;
+  border: 2px solid #e8c15a;
+  background: #59451a;
+  color: #fff0bd;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
 .error {
   display: inline-block;
   max-width: 100%;
