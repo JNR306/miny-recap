@@ -1,3 +1,4 @@
+
 <script setup lang="ts">
 import { ref } from 'vue'
 import { Button } from '@oreui-web/vue/button'
@@ -356,8 +357,10 @@ async function startImport() {
       <p v-if="importResult" class="selected" role="status">
         Import complete. Stored {{ importResult.playerCount.toLocaleString() }} players,
         {{ importResult.statisticsEntries.toLocaleString() }} statistic entries,
-        {{ importResult.advancementEntries.toLocaleString() }} advancement and recipe entries,
-        and {{ importResult.logEntries.toLocaleString() }} log entries in local storage.
+        {{ importResult.advancementEntries.toLocaleString() }} advancement and recipe entries.
+        Processed {{ importResult.logEntries.toLocaleString() }} log lines; stored
+        {{ importResult.logEventCount.toLocaleString() }} login/logout events and
+        {{ importResult.sessionCount.toLocaleString() }} sessions locally.
       </p>
 
       <p v-if="importError" class="error" role="alert">

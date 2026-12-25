@@ -27,6 +27,7 @@ export interface LocalImportSummary {
   advancementEntries: number
   advancementCriteria: number
   logEntries: number
+  logEventCount: number
   sessionCount: number
   matchedSessions: number
   openSessions: number
@@ -86,6 +87,22 @@ export interface LogEntryRecord {
   eventType: 'join' | 'leave' | null
 }
 
+export interface LogEventRecord {
+  id: string
+  importId: string
+  sourceFile: string
+  lineNumber: number
+  player: string
+  playerKey: string
+  eventType: 'join' | 'leave'
+  message: string
+  date: string | null
+  time: string | null
+  timestamp: number | null
+  timestampEstimated: boolean
+  level: string | null
+}
+
 export interface StoredImportSummary extends LocalImportSummary {
   createdAt: number
   completedAt: number | null
@@ -118,7 +135,7 @@ interface ParsedLogLine {
 }
 
 const DATABASE_NAME = 'miny-recap'
-const DATABASE_VERSION = 3
+const DATABASE_VERSION = 4
 const BATCH_SIZE = 500
 
 const STORE_NAMES = [
@@ -127,7 +144,7 @@ const STORE_NAMES = [
   'statistics',
   'advancements',
   'advancementCriteria',
-  'logs',
+  'logEvents',
   'sessions',
   'sourceFiles',
 ] as const
@@ -151,9 +168,7 @@ function getFilePath(file: File): string {
 }
 
 function getPlayerUuid(file: File): string {
-  const match = file.name.match(
-    /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i,
-  )
+  const match = file.name.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i)
 
   if (!match || !UUID_PATTERN.test(match[0])) {
     throw new Error(`Could not determine a valid player UUID from ${file.name}.`)
@@ -237,56 +252,87 @@ function openDatabase(): Promise<IDBDatabase> {
         store.createIndex('byImportCriterion', ['importId', 'criterion'])
       }
 
-      let logStore: IDBObjectStore
+      let logEventStore: IDBObjectStore
 
-      if (!database.objectStoreNames.contains('logs')) {
-        logStore = database.createObjectStore('logs', { keyPath: 'id' })
+      if (!database.objectStoreNames.contains('logEvents')) {
+        logEventStore = database.createObjectStore('logEvents', { keyPath: 'id' })
       } else {
-        logStore = request.transaction!.objectStore('logs')
+        logEventStore = request.transaction!.objectStore('logEvents')
       }
 
-      // Keep only the indexes used for log retrieval.
-      const requiredLogIndexes: Record<string, string | string[]> = {
+      const requiredEventIndexes: Record<string, string | string[]> = {
         byImportId: 'importId',
-        bySourceFile: 'sourceFile',
-        byImportTimestamp: ['importId', 'timestamp'],
-        byImportPlayer: ['importId', 'player'],
+        byImportPlayer: ['importId', 'playerKey'],
         byImportEventType: ['importId', 'eventType'],
+        byImportTimestamp: ['importId', 'timestamp'],
+        bySourceFile: 'sourceFile',
       }
 
-      for (const indexName of Array.from(logStore.indexNames)) {
-        if (!(indexName in requiredLogIndexes)) {
-          logStore.deleteIndex(indexName)
+      for (const indexName of Array.from(logEventStore.indexNames)) {
+        if (!(indexName in requiredEventIndexes)) {
+          logEventStore.deleteIndex(indexName)
         }
       }
 
-      for (const [indexName, keyPath] of Object.entries(requiredLogIndexes)) {
-        if (!logStore.indexNames.contains(indexName)) {
-          logStore.createIndex(indexName, keyPath)
+      for (const [indexName, keyPath] of Object.entries(requiredEventIndexes)) {
+        if (!logEventStore.indexNames.contains(indexName)) {
+          logEventStore.createIndex(indexName, keyPath)
         }
       }
 
-      // Older imports stored the same log line twice (raw and parsed message).
-      // The original file Blob is retained in sourceFiles, so remove the extra
-      // per-line copy while upgrading existing records.
-      const logCursorRequest = logStore.openCursor()
+      // Migrate only join/leave events from the old full-line log table.
+      // All other lines are already preserved in sourceFiles as their original Blobs.
+      if (database.objectStoreNames.contains('logs')) {
+        const oldLogStore = request.transaction!.objectStore('logs')
+        const cursorRequest = oldLogStore.openCursor()
 
-      logCursorRequest.onsuccess = () => {
-        const cursor = logCursorRequest.result
-        if (!cursor) return
+        cursorRequest.onsuccess = () => {
+          const cursor = cursorRequest.result
 
-        const record = cursor.value as Record<string, unknown>
+          if (!cursor) {
+            database.deleteObjectStore('logs')
+            return
+          }
 
-        if ('raw' in record) {
-          const { raw: _raw, ...compactRecord } = record
-          cursor.update(compactRecord)
+          const record = cursor.value as Record<string, unknown>
+          const player = typeof record.player === 'string' ? record.player : null
+          const eventType = record.eventType
+
+          if (
+            player &&
+            (eventType === 'join' || eventType === 'leave') &&
+            typeof record.id === 'string' &&
+            typeof record.importId === 'string'
+          ) {
+            const message =
+              typeof record.message === 'string'
+                ? record.message
+                : typeof record.raw === 'string'
+                  ? record.raw
+                  : `${player} ${eventType === 'join' ? 'joined' : 'left'} the game`
+
+            logEventStore.put({
+              id: record.id,
+              importId: record.importId,
+              sourceFile: typeof record.sourceFile === 'string' ? record.sourceFile : '',
+              lineNumber: typeof record.lineNumber === 'number' ? record.lineNumber : 0,
+              player,
+              playerKey: player.toLowerCase(),
+              eventType,
+              message,
+              date: typeof record.date === 'string' ? record.date : null,
+              time: typeof record.time === 'string' ? record.time : null,
+              timestamp: typeof record.timestamp === 'number' ? record.timestamp : null,
+              timestampEstimated: record.timestampEstimated === true,
+              level: typeof record.level === 'string' ? record.level : null,
+            } satisfies LogEventRecord)
+          }
+
+          cursor.continue()
         }
-
-        cursor.continue()
       }
 
-      // The old inverted token index was disproportionately large.
-      // Search now scans the compact per-line records instead.
+      // Token rows are no longer needed. Searches stream the original source Blobs.
       if (database.objectStoreNames.contains('logTokens')) {
         database.deleteObjectStore('logTokens')
       }
@@ -345,11 +391,10 @@ async function shiftEstimatedLogTimestamps(
   sourceFile: string,
   offsetMs: number,
 ): Promise<void> {
-  const transaction = database.transaction('logs', 'readwrite')
+  const transaction = database.transaction('logEvents', 'readwrite')
   const completed = transactionDone(transaction)
-
   const request = transaction
-    .objectStore('logs')
+    .objectStore('logEvents')
     .index('bySourceFile')
     .openCursor(IDBKeyRange.only(sourceFile))
 
@@ -357,12 +402,11 @@ async function shiftEstimatedLogTimestamps(
     const cursor = request.result
     if (!cursor) return
 
-    const record = cursor.value as LogEntryRecord
+    const record = cursor.value as LogEventRecord
 
     if (record.importId === importId && record.timestampEstimated && record.timestamp !== null) {
       const timestamp = record.timestamp - offsetMs
       const iso = new Date(timestamp).toISOString()
-
       cursor.update({
         ...record,
         timestamp,
@@ -388,7 +432,6 @@ async function removePartialImport(database: IDBDatabase, importId: string): Pro
       if (!cursor) return
 
       const value = cursor.value as { importId?: string }
-
       if (value.importId === importId) {
         cursor.delete()
       }
@@ -415,7 +458,6 @@ function createPlayerRecord(
       statisticsFiles: 0,
       advancementFiles: 0,
     }
-
     players.set(uuid, player)
   }
 
@@ -489,7 +531,13 @@ interface LogTimeContext {
   rolloverCount: number
 }
 
-function getFileDate(file: File): string {
+interface LogSourceMetadata {
+  name: string
+  lastModified: number
+  path: string
+}
+
+function getFileDate(file: LogSourceMetadata): string {
   return (
     file.name.match(/\d{4}-\d{2}-\d{2}/)?.[0] ??
     new Date(file.lastModified || Date.now()).toISOString().slice(0, 10)
@@ -513,7 +561,7 @@ function addOneDay(date: string): string {
   return new Date(nextDay).toISOString().slice(0, 10)
 }
 
-function createLogTimeContext(file: File): LogTimeContext {
+function createLogTimeContext(file: LogSourceMetadata): LogTimeContext {
   return {
     currentDate: getFileDate(file),
     previousTimeSeconds: null,
@@ -526,12 +574,11 @@ function createLogTimeContext(file: File): LogTimeContext {
 
 function resolveLogTimestamp(
   parsed: ParsedLogLine,
-  file: File,
+  file: LogSourceMetadata,
   context: LogTimeContext,
 ): ParsedLogLine {
   if (parsed.timestamp !== null) {
     const iso = new Date(parsed.timestamp).toISOString()
-
     context.currentDate = iso.slice(0, 10)
     context.previousTimeSeconds = getTimeSeconds(iso.slice(11, 19))
     context.sawExplicitDate = true
@@ -571,7 +618,6 @@ function resolveLogTimestamp(
 
   const [year, month, day] = context.currentDate.split('-').map(Number)
   const [hours, minutes, seconds] = parsed.time.split(':').map(Number)
-
   const timestamp = Date.UTC(year!, month! - 1, day!, hours!, minutes!, seconds!)
 
   return {
@@ -582,10 +628,12 @@ function resolveLogTimestamp(
   }
 }
 
-function compareLogFiles(a: File, b: File): number {
-  const pathA = getFilePath(a)
-  const pathB = getFilePath(b)
-
+function compareLogSources(
+  a: LogSourceMetadata,
+  b: LogSourceMetadata,
+): number {
+  const pathA = a.path
+  const pathB = b.path
   const archivePattern = /(\d{4}-\d{2}-\d{2})-(\d+)\.log(?:\.gz)?$/i
   const archiveA = pathA.match(archivePattern)
   const archiveB = pathB.match(archivePattern)
@@ -604,8 +652,14 @@ function compareLogFiles(a: File, b: File): number {
   const latestB = /(?:^|\/)latest\.log(?:\.gz)?$/i.test(pathB)
 
   if (latestA !== latestB) return latestA ? 1 : -1
-
   return a.lastModified - b.lastModified || pathA.localeCompare(pathB)
+}
+
+function compareLogFiles(a: File, b: File): number {
+  return compareLogSources(
+    { name: a.name, lastModified: a.lastModified, path: getFilePath(a) },
+    { name: b.name, lastModified: b.lastModified, path: getFilePath(b) },
+  )
 }
 
 function getPlayerEvent(message: string): {
@@ -646,7 +700,6 @@ function parseLogLine(raw: string, fileName: string): ParsedLogLine {
   if (raw.trimStart().startsWith('{')) {
     try {
       const parsed: unknown = JSON.parse(raw)
-
       if (isRecord(parsed)) {
         structured = parsed
 
@@ -703,20 +756,9 @@ function parseLogLine(raw: string, fileName: string): ParsedLogLine {
 
     if (forgeTimestamp) {
       const monthNumbers: Record<string, string> = {
-        jan: '01',
-        feb: '02',
-        mar: '03',
-        apr: '04',
-        may: '05',
-        jun: '06',
-        jul: '07',
-        aug: '08',
-        sep: '09',
-        oct: '10',
-        nov: '11',
-        dec: '12',
+        jan: '01', feb: '02', mar: '03', apr: '04', may: '05', jun: '06',
+        jul: '07', aug: '08', sep: '09', oct: '10', nov: '11', dec: '12',
       }
-
       const month = monthNumbers[forgeTimestamp[2]?.toLowerCase() ?? '']
 
       if (month && forgeTimestamp[1] && forgeTimestamp[3] && forgeTimestamp[4]) {
@@ -753,10 +795,10 @@ function parseLogLine(raw: string, fileName: string): ParsedLogLine {
   }
 }
 
-function createLogTextStream(file: File): ReadableStream<string> {
-  let byteStream = file.stream() as unknown as ReadableStream<Uint8Array>
+function createLogTextStream(blob: Blob, compressed: boolean): ReadableStream<string> {
+  let byteStream = blob.stream() as unknown as ReadableStream<Uint8Array>
 
-  if (file.name.toLowerCase().endsWith('.gz')) {
+  if (compressed) {
     if (typeof DecompressionStream === 'undefined') {
       throw new Error('This browser cannot decompress .gz log files. Please use a current browser.')
     }
@@ -765,7 +807,6 @@ function createLogTextStream(file: File): ReadableStream<string> {
       Uint8Array,
       Uint8Array
     >
-
     byteStream = byteStream.pipeThrough(decompressor)
   }
 
@@ -787,9 +828,7 @@ async function* readLines(stream: ReadableStream<string>): AsyncGenerator<string
 
       while (newlineIndex !== -1) {
         let line = remainder.slice(0, newlineIndex)
-
         if (line.endsWith('\r')) line = line.slice(0, -1)
-
         yield line
         remainder = remainder.slice(newlineIndex + 1)
         newlineIndex = remainder.indexOf('\n')
@@ -814,7 +853,6 @@ export async function importMinecraftData(
 
   const database = await openDatabase()
   const importId = crypto.randomUUID()
-
   const totalFiles =
     selection.statistics.length + selection.advancements.length + selection.logs.length
 
@@ -828,6 +866,7 @@ export async function importMinecraftData(
     advancementEntries: 0,
     advancementCriteria: 0,
     logEntries: 0,
+    logEventCount: 0,
     sessionCount: 0,
     matchedSessions: 0,
     openSessions: 0,
@@ -837,14 +876,12 @@ export async function importMinecraftData(
   }
 
   const players = new Map<string, PlayerRecord>()
-
   let statisticsEntries = 0
   let advancementEntries = 0
   let advancementCriteria = 0
   let logEntries = 0
   let sourceFiles = 0
   let completedFiles = 0
-
   const sessionEvents: SessionEventInput[] = []
   let sessionEventOrder = 0
 
@@ -863,7 +900,6 @@ export async function importMinecraftData(
 
     for (const file of selection.statistics) {
       report(`Importing statistics: ${file.name}`)
-
       const uuid = getPlayerUuid(file)
       const content = await file.text()
       const root = parseJsonObject(content, file.name)
@@ -875,7 +911,6 @@ export async function importMinecraftData(
 
       await saveSourceFile(database, importId, 'statistics', file)
       sourceFiles += 1
-
       createPlayerRecord(players, importId, uuid).statisticsFiles += 1
 
       let batch: StatisticRecord[] = []
@@ -894,7 +929,6 @@ export async function importMinecraftData(
             statistic,
             value,
           })
-
           statisticsEntries += 1
 
           if (batch.length >= BATCH_SIZE) {
@@ -905,21 +939,18 @@ export async function importMinecraftData(
       }
 
       await writeBatch(database, 'statistics', batch)
-
       completedFiles += 1
       report(`Imported statistics file ${completedFiles} of ${totalFiles}.`)
     }
 
     for (const file of selection.advancements) {
       report(`Importing advancements: ${file.name}`)
-
       const uuid = getPlayerUuid(file)
       const content = await file.text()
       const root = parseJsonObject(content, file.name)
 
       await saveSourceFile(database, importId, 'advancements', file)
       sourceFiles += 1
-
       createPlayerRecord(players, importId, uuid).advancementFiles += 1
 
       let advancementBatch: AdvancementRecord[] = []
@@ -942,7 +973,6 @@ export async function importMinecraftData(
           completed: value.done === true,
           criteria,
         })
-
         advancementEntries += 1
 
         for (const [criterion, criterionValue] of Object.entries(criteria)) {
@@ -954,7 +984,6 @@ export async function importMinecraftData(
             criterion,
             value: criterionValue,
           })
-
           advancementCriteria += 1
 
           if (criteriaBatch.length >= BATCH_SIZE) {
@@ -971,7 +1000,6 @@ export async function importMinecraftData(
 
       await writeBatch(database, 'advancements', advancementBatch)
       await writeBatch(database, 'advancementCriteria', criteriaBatch)
-
       completedFiles += 1
       report(`Imported advancements file ${completedFiles} of ${totalFiles}.`)
     }
@@ -980,39 +1008,30 @@ export async function importMinecraftData(
 
     for (const [fileIndex, file] of sortedLogFiles.entries()) {
       report(`Importing server log: ${file.name}`)
-
       await saveSourceFile(database, importId, 'logs', file)
       sourceFiles += 1
 
       const sourceFile = getFilePath(file)
-      const stream = createLogTextStream(file)
-
+      const stream = createLogTextStream(file, file.name.toLowerCase().endsWith('.gz'))
       let lineNumber = 0
-      let logBatch: LogEntryRecord[] = []
-
-      const timeContext = createLogTimeContext(file)
+      let eventBatch: LogEventRecord[] = []
+      const timeContext = createLogTimeContext({
+        name: file.name,
+        lastModified: file.lastModified,
+        path: sourceFile,
+      })
       const fileSessionEvents: SessionEventInput[] = []
 
       for await (const rawLine of readLines(stream)) {
         lineNumber += 1
-
         if (rawLine.trim().length === 0) continue
 
         const parsed = resolveLogTimestamp(
           parseLogLine(rawLine, file.name),
-          file,
+          { name: file.name, lastModified: file.lastModified, path: sourceFile },
           timeContext,
         )
-
         const logId = createId(importId, String(fileIndex), String(lineNumber))
-
-        logBatch.push({
-          id: logId,
-          importId,
-          sourceFile,
-          lineNumber,
-          ...parsed,
-        })
 
         if (parsed.player && parsed.eventType) {
           const sessionEvent: SessionEventInput = {
@@ -1028,21 +1047,37 @@ export async function importMinecraftData(
           sessionEvents.push(sessionEvent)
           fileSessionEvents.push(sessionEvent)
           sessionEventOrder += 1
+
+          eventBatch.push({
+            id: logId,
+            importId,
+            sourceFile,
+            lineNumber,
+            player: parsed.player,
+            playerKey: parsed.player.toLowerCase(),
+            eventType: parsed.eventType,
+            message: parsed.message,
+            date: parsed.date,
+            time: parsed.time,
+            timestamp: parsed.timestamp,
+            timestampEstimated: parsed.timestampEstimated,
+            level: parsed.level,
+          })
+
+          if (eventBatch.length >= BATCH_SIZE) {
+            await writeBatch(database, 'logEvents', eventBatch)
+            eventBatch = []
+          }
         }
 
         logEntries += 1
 
-        if (logBatch.length >= BATCH_SIZE) {
-          await writeBatch(database, 'logs', logBatch)
-          logBatch = []
-
-          if (lineNumber % 5000 === 0) {
-            report(`Reading ${file.name}: ${lineNumber.toLocaleString()} lines processed.`)
-          }
+        if (lineNumber % 5000 === 0) {
+          report(`Reading ${file.name}: ${lineNumber.toLocaleString()} lines processed.`)
         }
       }
 
-      await writeBatch(database, 'logs', logBatch)
+      await writeBatch(database, 'logEvents', eventBatch)
 
       if (
         timeContext.usesModifiedDate &&
@@ -1086,6 +1121,7 @@ export async function importMinecraftData(
       advancementEntries,
       advancementCriteria,
       logEntries,
+      logEventCount: sessionEvents.length - sessionResult.deduplicatedEvents,
       sessionCount: sessionResult.sessions.length,
       matchedSessions: sessionResult.matchedSessions,
       openSessions: sessionResult.openSessions,
@@ -1127,15 +1163,12 @@ export async function getPlayerStatistics(
   try {
     const transaction = database.transaction('statistics', 'readonly')
     const completed = transactionDone(transaction)
-
     const request = transaction
       .objectStore('statistics')
       .index('byImportUuid')
       .getAll(IDBKeyRange.only([importId, uuid.toLowerCase()]))
-
     const records = await requestResult<StatisticRecord[]>(request)
     await completed
-
     return records
   } finally {
     database.close()
@@ -1151,19 +1184,51 @@ export async function getPlayerAdvancements(
   try {
     const transaction = database.transaction('advancements', 'readonly')
     const completed = transactionDone(transaction)
-
     const request = transaction
       .objectStore('advancements')
       .index('byImportUuid')
       .getAll(IDBKeyRange.only([importId, uuid.toLowerCase()]))
-
     const records = await requestResult<AdvancementRecord[]>(request)
     await completed
-
     return records
   } finally {
     database.close()
   }
+}
+
+function compareLogEntries(a: LogEntryRecord, b: LogEntryRecord): number {
+  const aTime = a.timestamp ?? 0
+  const bTime = b.timestamp ?? 0
+
+  return (
+    aTime - bTime ||
+    a.sourceFile.localeCompare(b.sourceFile) ||
+    a.lineNumber - b.lineNumber
+  )
+}
+
+function insertSortedBounded(
+  records: LogEntryRecord[],
+  record: LogEntryRecord,
+  limit: number,
+): void {
+  let low = 0
+  let high = records.length
+
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2)
+
+    if (compareLogEntries(records[middle]!, record) <= 0) {
+      low = middle + 1
+    } else {
+      high = middle
+    }
+  }
+
+  if (low >= limit && records.length >= limit) return
+
+  records.splice(low, 0, record)
+  if (records.length > limit) records.pop()
 }
 
 export async function searchLogEntries(
@@ -1172,51 +1237,121 @@ export async function searchLogEntries(
   limit = 100,
 ): Promise<LogEntryRecord[]> {
   const tokens = tokenize(query)
-
   if (tokens.length === 0) return []
 
+  const maxResults = Math.max(1, Math.floor(limit))
   const database = await openDatabase()
 
   try {
-    const transaction = database.transaction('logs', 'readonly')
+    const transaction = database.transaction('sourceFiles', 'readonly')
     const completed = transactionDone(transaction)
-    const index = transaction.objectStore('logs').index('byImportId')
-    const matchingRecords: LogEntryRecord[] = []
-
-    await new Promise<void>((resolve, reject) => {
-      const request = index.openCursor(IDBKeyRange.only(importId))
-
-      request.onerror = () =>
-        reject(request.error ?? new Error('Could not search log entries.'))
-
-      request.onsuccess = () => {
-        const cursor = request.result
-
-        if (!cursor) {
-          resolve()
-          return
-        }
-
-        const record = cursor.value as LogEntryRecord
-        const searchableMessage = record.message.toLowerCase()
-
-        if (tokens.every((token) => searchableMessage.includes(token))) {
-          matchingRecords.push(record)
-        }
-
-        cursor.continue()
-      }
-    })
-
+    const request = transaction
+      .objectStore('sourceFiles')
+      .index('byImportType')
+      .getAll(IDBKeyRange.only([importId, 'logs']))
+    const sourceFiles = await requestResult<SourceFileRecord[]>(request)
     await completed
 
+    const matchingRecords: LogEntryRecord[] = []
+    const orderedFiles = sourceFiles.sort(compareLogSources)
+
+    for (const sourceFile of orderedFiles) {
+      const stream = createLogTextStream(sourceFile.blob, sourceFile.compressed)
+      const timeContext = createLogTimeContext(sourceFile)
+      const fileMatches: LogEntryRecord[] = []
+      let lineNumber = 0
+
+      for await (const rawLine of readLines(stream)) {
+        lineNumber += 1
+        if (rawLine.trim().length === 0) continue
+
+        const parsed = resolveLogTimestamp(
+          parseLogLine(rawLine, sourceFile.name),
+          sourceFile,
+          timeContext,
+        )
+        const searchableTokens = new Set(tokenize(`${rawLine} ${parsed.message}`))
+
+        if (tokens.every((token) => searchableTokens.has(token))) {
+          insertSortedBounded(
+            fileMatches,
+            {
+              id: createId(importId, sourceFile.id, String(lineNumber)),
+              importId,
+              sourceFile: sourceFile.path,
+              lineNumber,
+              ...parsed,
+            },
+            maxResults,
+          )
+        }
+      }
+
+      if (
+        timeContext.usesModifiedDate &&
+        timeContext.usedFallbackDate &&
+        !timeContext.sawExplicitDate &&
+        timeContext.rolloverCount > 0
+      ) {
+        const offsetMs = timeContext.rolloverCount * 24 * 60 * 60 * 1000
+
+        for (let index = 0; index < fileMatches.length; index += 1) {
+          const record = fileMatches[index]!
+          if (record.timestampEstimated && record.timestamp !== null) {
+            const timestamp = record.timestamp - offsetMs
+            fileMatches[index] = {
+              ...record,
+              timestamp,
+              date: new Date(timestamp).toISOString().slice(0, 10),
+            }
+          }
+        }
+      }
+
+      for (const record of fileMatches) {
+        insertSortedBounded(matchingRecords, record, maxResults)
+      }
+    }
+
     return matchingRecords
-      .sort((a, b) => {
-        const aTime = a.timestamp ?? 0
-        const bTime = b.timestamp ?? 0
-        return aTime - bTime || a.lineNumber - b.lineNumber
-      })
-      .slice(0, Math.max(1, limit))
+  } finally {
+    database.close()
+  }
+}
+
+export async function getPlayerLogEvents(
+  importId: string,
+  playerName: string,
+): Promise<LogEventRecord[]> {
+  const database = await openDatabase()
+
+  try {
+    const transaction = database.transaction('logEvents', 'readonly')
+    const completed = transactionDone(transaction)
+    const request = transaction
+      .objectStore('logEvents')
+      .index('byImportPlayer')
+      .getAll(IDBKeyRange.only([importId, playerName.trim().toLowerCase()]))
+    const records = await requestResult<LogEventRecord[]>(request)
+    await completed
+
+    return records.sort((a, b) => (a.timestamp ?? 0) - (b.timestamp ?? 0))
+  } finally {
+    database.close()
+  }
+}
+
+export async function getImportLogEvents(importId: string): Promise<LogEventRecord[]> {
+  const database = await openDatabase()
+
+  try {
+    const transaction = database.transaction('logEvents', 'readonly')
+    const completed = transactionDone(transaction)
+    const request = transaction.objectStore('logEvents').index('byImportId').getAll(importId)
+    const records = await requestResult<LogEventRecord[]>(request)
+    await completed
+
+    return records.sort((a, b) => (a.timestamp ?? 0) - (b.timestamp ?? 0))
   } finally {
     database.close()
   }
@@ -1231,12 +1366,10 @@ export async function getPlayerSessions(
   try {
     const transaction = database.transaction('sessions', 'readonly')
     const completed = transactionDone(transaction)
-
     const request = transaction
       .objectStore('sessions')
       .index('byImportPlayer')
       .getAll(IDBKeyRange.only([importId, playerName.trim().toLowerCase()]))
-
     const records = await requestResult<PlayerSessionRecord[]>(request)
     await completed
 
@@ -1253,7 +1386,6 @@ export async function getImportSessions(importId: string): Promise<PlayerSession
     const transaction = database.transaction('sessions', 'readonly')
     const completed = transactionDone(transaction)
     const request = transaction.objectStore('sessions').index('byImportId').getAll(importId)
-
     const records = await requestResult<PlayerSessionRecord[]>(request)
     await completed
 
@@ -1270,7 +1402,6 @@ export async function getLatestLocalImport(): Promise<StoredImportSummary | null
     const transaction = database.transaction('imports', 'readonly')
     const completed = transactionDone(transaction)
     const request = transaction.objectStore('imports').getAll()
-
     const imports = await requestResult<StoredImportSummary[]>(request)
     await completed
 
@@ -1282,6 +1413,7 @@ export async function getLatestLocalImport(): Promise<StoredImportSummary | null
 
     return {
       ...latestImport,
+      logEventCount: latestImport.logEventCount ?? 0,
       sessionCount: latestImport.sessionCount ?? 0,
       matchedSessions: latestImport.matchedSessions ?? 0,
       openSessions: latestImport.openSessions ?? 0,
