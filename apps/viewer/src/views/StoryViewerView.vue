@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import '@oreui-web/vue/styles.css'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Button } from '@oreui-web/vue/button'
 
@@ -7,6 +6,11 @@ import {
   decodePlayerStory,
   type PlayerStoryPayload,
 } from '../../../../packages/encoding/src'
+
+import WelcomeStory from '../components/stories/WelcomeStory.vue'
+import TopBlocksStory from '../components/stories/TopBlocksStory.vue'
+import LongestSessionStory from '../components/stories/LongestSessionStory.vue'
+import AchievementsStory from '../components/stories/AchievementsStory.vue'
 
 const payload = ref<PlayerStoryPayload | null>(null)
 const activeIndex = ref(0)
@@ -19,7 +23,12 @@ const playerName = computed(() => payload.value?.player.name?.trim() || 'Player'
 
 const STORY_WIDTH = 540
 const STORY_HEIGHT = 960
-const viewportSize = ref({ width: 0, height: 0 })
+
+const viewportSize = ref({
+  width: 0,
+  height: 0,
+})
+
 const storyScale = computed(() => {
   if (viewportSize.value.width === 0 || viewportSize.value.height === 0) return 1
 
@@ -32,22 +41,19 @@ const storyScale = computed(() => {
     ),
   )
 })
+
 const storyLayoutStyle = computed(() => ({
-  '--story-card-width': `${STORY_WIDTH * storyScale.value}px`,
   '--story-card-half-width': `${(STORY_WIDTH * storyScale.value) / 2}px`,
 }))
+
 const storyFrameStyle = computed(() => ({
   width: `${STORY_WIDTH * storyScale.value}px`,
   height: `${STORY_HEIGHT * storyScale.value}px`,
 }))
+
 const storyCardStyle = computed(() => ({
   transform: `scale(${storyScale.value})`,
 }))
-
-const topBlockMaximum = computed(() => {
-  if (!currentSlide.value || currentSlide.value.type !== 'top-5-blocks') return 0
-  return Math.max(1, ...currentSlide.value.blocks.map((block) => block.count))
-})
 
 let autoplayInterval: number | null = null
 
@@ -65,6 +71,7 @@ function startAutoplay() {
   if (!payload.value) return
 
   const startedAt = Date.now()
+
   autoplayInterval = window.setInterval(() => {
     const elapsed = Date.now() - startedAt
     slideProgress.value = Math.min(100, (elapsed / 15_000) * 100)
@@ -87,64 +94,28 @@ function getSegmentProgress(index: number): number {
   return 0
 }
 
-function formatNumber(value: number): string {
-  return new Intl.NumberFormat().format(value)
-}
-
-function formatBlockName(identifier: string): string {
-  const name = identifier.includes(':')
-    ? identifier.slice(identifier.indexOf(':') + 1)
-    : identifier
-
-  return name
-    .replace(/[_.-]+/g, ' ')
-    .replace(/\b\w/g, (letter) => letter.toUpperCase())
-}
-
-function formatDuration(milliseconds: number | null): string {
-  if (milliseconds === null || !Number.isFinite(milliseconds)) return 'No session data'
-
-  const totalMinutes = Math.floor(Math.max(0, milliseconds) / 60_000)
-  const days = Math.floor(totalMinutes / 1440)
-  const hours = Math.floor((totalMinutes % 1440) / 60)
-  const minutes = totalMinutes % 60
-
-  if (days > 0) return `${days}d ${hours}h ${minutes}m`
-  if (hours > 0) return `${hours}h ${minutes}m`
-  if (minutes > 0) return `${minutes}m`
-
-  const seconds = Math.floor(Math.max(0, milliseconds) / 1000)
-  return `${seconds}s`
-}
-
-function formatDay(timestamp: number | null): string {
-  if (timestamp === null || !Number.isFinite(timestamp)) return 'Date unavailable'
-
-  const date = new Date(timestamp)
-  if (Number.isNaN(date.getTime())) return 'Date unavailable'
-
-  return new Intl.DateTimeFormat(undefined, {
-    weekday: 'long',
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric',
-  }).format(date)
-}
-
 function goToPrevious() {
-  if (activeIndex.value > 0) activeIndex.value -= 1
+  if (activeIndex.value > 0) {
+    activeIndex.value -= 1
+  }
 }
 
 function goToNext() {
   const lastIndex = (payload.value?.slides.length ?? 1) - 1
-  if (activeIndex.value < lastIndex) activeIndex.value += 1
+
+  if (activeIndex.value < lastIndex) {
+    activeIndex.value += 1
+  }
 }
 
 function handleKeydown(event: KeyboardEvent) {
   if (event.key === 'ArrowLeft' && activeIndex.value > 0) {
     event.preventDefault()
     goToPrevious()
-  } else if (event.key === 'ArrowRight' && activeIndex.value < (payload.value?.slides.length ?? 1) - 1) {
+  } else if (
+    event.key === 'ArrowRight' &&
+    activeIndex.value < (payload.value?.slides.length ?? 1) - 1
+  ) {
     event.preventDefault()
     goToNext()
   }
@@ -182,6 +153,7 @@ function updateViewportSize() {
 onMounted(() => {
   updateViewportSize()
   void loadStory()
+
   window.addEventListener('resize', updateViewportSize)
   window.addEventListener('hashchange', handleHashChange)
   window.addEventListener('keydown', handleKeydown)
@@ -189,6 +161,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   clearAutoplay()
+
   window.removeEventListener('resize', updateViewportSize)
   window.removeEventListener('hashchange', handleHashChange)
   window.removeEventListener('keydown', handleKeydown)
@@ -222,7 +195,12 @@ onUnmounted(() => {
           :class="['story-card', `slide-${activeIndex}`]"
           :style="storyCardStyle"
         >
-          <div class="story-progress" role="group" aria-label="Story progress">
+          <div
+            class="story-progress"
+            role="group"
+            aria-label="Story progress"
+            :style="{ gridTemplateColumns: `repeat(${payload.slides.length}, minmax(0, 1fr))` }"
+          >
             <div
               v-for="(slide, index) in payload.slides"
               :key="slide.type"
@@ -240,73 +218,26 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <section v-if="currentSlide.type === 'welcome'" class="slide-content welcome-content">
-            <p class="story-eyebrow">YOUR ADVENTURE, RECAP'D</p>
-            <h1>Hey,<br /><span>{{ playerName }}.</span></h1>
-            <p class="welcome-quote">{{ currentSlide.quote }}</p>
-            <div class="welcome-decoration" aria-hidden="true">
-              <span class="pixel pixel-one" />
-              <span class="pixel pixel-two" />
-              <span class="pixel pixel-three" />
-              <span class="pixel pixel-four" />
-              <span class="pixel pixel-five" />
-            </div>
-          </section>
+          <WelcomeStory
+            v-if="currentSlide.type === 'welcome'"
+            :slide="currentSlide"
+            :player-name="playerName"
+          />
 
-          <section v-else-if="currentSlide.type === 'top-5-blocks'" class="slide-content blocks-content">
-            <div>
-              <p class="story-eyebrow">YOU REALLY DUG DEEP</p>
-              <h1>Your top<br /><span>5 blocks.</span></h1>
-            </div>
+          <TopBlocksStory
+            v-else-if="currentSlide.type === 'top-5-blocks'"
+            :slide="currentSlide"
+          />
 
-            <div v-if="currentSlide.blocks.length > 0" class="block-ranking">
-              <div
-                v-for="(block, index) in currentSlide.blocks"
-                :key="block.name"
-                class="block-ranking-item"
-              >
-                <div class="block-ranking-heading">
-                  <span class="block-rank">0{{ index + 1 }}</span>
-                  <span class="block-name">{{ formatBlockName(block.name) }}</span>
-                  <strong>{{ formatNumber(block.count) }}</strong>
-                </div>
-                <div class="block-bar-track">
-                  <span :style="{ width: `${(block.count / topBlockMaximum) * 100}%` }" />
-                </div>
-              </div>
-            </div>
-            <p v-else class="story-empty">No mined block statistics were found this time.</p>
+          <LongestSessionStory
+            v-else-if="currentSlide.type === 'longest-session'"
+            :slide="currentSlide"
+          />
 
-            <p class="story-caption">The world didn't dig itself.</p>
-          </section>
-
-          <section v-else-if="currentSlide.type === 'longest-session'" class="slide-content session-content">
-            <div>
-              <p class="story-eyebrow">JUST ONE MORE MINUTE?</p>
-              <h1>Your longest<br /><span>session.</span></h1>
-            </div>
-
-            <div class="session-highlight">
-              <strong>{{ formatDuration(currentSlide.durationMs) }}</strong>
-              <span>{{ formatDay(currentSlide.joinedAt) }}</span>
-            </div>
-
-            <p class="story-caption">You were really in the zone.</p>
-          </section>
-
-          <section v-else class="slide-content achievements-content">
-            <div>
-              <p class="story-eyebrow">LOOK AT YOU GO</p>
-              <h1>Achievements<br /><span>unlocked.</span></h1>
-            </div>
-
-            <div class="achievement-highlight">
-              <strong>{{ formatNumber(currentSlide.completed) }}</strong>
-              <span>advancements completed</span>
-            </div>
-
-            <p class="story-caption">Not bad, adventurer.</p>
-          </section>
+          <AchievementsStory
+            v-else
+            :slide="currentSlide"
+          />
 
           <footer class="story-footer">
             <span>MINY RECAP 2026</span>
@@ -395,7 +326,6 @@ onUnmounted(() => {
   display: grid;
   width: 100%;
   flex: 0 0 auto;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 5px;
   margin-bottom: 34px;
 }
@@ -421,7 +351,7 @@ onUnmounted(() => {
   transition: width 100ms linear;
 }
 
-.slide-content {
+.story-card :deep(.slide-content) {
   display: flex;
   min-height: 0;
   flex: 1;
@@ -431,7 +361,7 @@ onUnmounted(() => {
   padding: 40px 0;
 }
 
-.story-eyebrow {
+.story-card :deep(.story-eyebrow) {
   margin-bottom: 12px;
   color: rgba(255, 255, 255, 0.7);
   font-size: 12px;
@@ -439,7 +369,7 @@ onUnmounted(() => {
   letter-spacing: 0.16em;
 }
 
-.slide-content h1 {
+.story-card :deep(.slide-content h1) {
   font-size: 58px;
   font-weight: 850;
   letter-spacing: -0.065em;
@@ -447,166 +377,19 @@ onUnmounted(() => {
   overflow-wrap: anywhere;
 }
 
-.slide-content h1 span {
+.story-card :deep(.slide-content h1 span) {
   color: #d7f0a8;
 }
 
-.welcome-content {
-  justify-content: center;
-}
-
-.welcome-quote {
-  max-width: 340px;
-  margin-top: 20px;
-  color: rgba(255, 255, 255, 0.86);
-  font-size: 23px;
-  font-weight: 550;
-  line-height: 1.4;
-}
-
-.welcome-decoration {
-  position: relative;
-  width: 100%;
-  height: 116px;
-  margin-top: 36px;
-}
-
-.pixel {
-  position: absolute;
-  display: block;
-  border: 2px solid rgba(222, 245, 188, 0.42);
-  background: rgba(195, 234, 151, 0.12);
-  transform: rotate(45deg);
-}
-
-.pixel-one {
-  top: 28px;
-  left: 12%;
-  width: 34px;
-  height: 34px;
-}
-
-.pixel-two {
-  top: 3px;
-  left: 38%;
-  width: 54px;
-  height: 54px;
-}
-
-.pixel-three {
-  top: 48px;
-  left: 66%;
-  width: 27px;
-  height: 27px;
-}
-
-.pixel-four {
-  top: 12px;
-  left: 82%;
-  width: 18px;
-  height: 18px;
-}
-
-.pixel-five {
-  top: 70px;
-  left: 35%;
-  width: 13px;
-  height: 13px;
-}
-
-.blocks-content {
-  justify-content: space-between;
-  gap: 18px;
-}
-
-.block-ranking {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
-
-.block-ranking-item {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-.block-ranking-heading {
-  display: grid;
-  grid-template-columns: 25px minmax(0, 1fr) auto;
-  align-items: baseline;
-  gap: 8px;
-}
-
-.block-rank {
-  color: rgba(255, 255, 255, 0.5);
-  font-size: 12px;
-  font-weight: 800;
-}
-
-.block-name {
-  min-width: 0;
-  font-size: 15px;
-  font-weight: 650;
-  overflow-wrap: anywhere;
-}
-
-.block-ranking-heading strong {
-  font-size: 14px;
-  font-variant-numeric: tabular-nums;
-}
-
-.block-bar-track {
-  height: 8px;
-  overflow: hidden;
-  border-radius: 0;
-  background: rgba(255, 255, 255, 0.16);
-}
-
-.block-bar-track span {
-  display: block;
-  height: 100%;
-  background: #b7dcf3;
-}
-
-.story-caption {
+.story-card :deep(.story-caption) {
   color: rgba(255, 255, 255, 0.66);
   font-size: 14px;
   font-weight: 550;
 }
 
-.story-empty {
+.story-card :deep(.story-empty) {
   color: rgba(255, 255, 255, 0.8);
   line-height: 1.5;
-}
-
-.session-highlight,
-.achievement-highlight {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.session-highlight strong,
-.achievement-highlight strong {
-  color: #ffe0b9;
-  font-size: 82px;
-  font-weight: 850;
-  letter-spacing: -0.075em;
-  line-height: 0.95;
-  overflow-wrap: anywhere;
-}
-
-.session-highlight span,
-.achievement-highlight span {
-  max-width: 320px;
-  color: rgba(255, 255, 255, 0.82);
-  font-size: 17px;
-  line-height: 1.4;
-}
-
-.achievements-content .achievement-highlight strong {
-  color: #e5c4ff;
 }
 
 .story-footer {
