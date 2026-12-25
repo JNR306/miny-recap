@@ -1,9 +1,9 @@
-
 import type { PageDataSchema } from './page-schema'
 
-export interface PlayerIdentity {
-  uuid: string
-  name: string
+export interface PlayerPageIdentity {
+  key: string
+  uuid: string | null
+  name: string | null
 }
 
 export interface PlayerStatisticRecord {
@@ -58,7 +58,7 @@ export interface PlayerLogEventRecord {
 }
 
 export interface PlayerOverviewPageData {
-  player: PlayerIdentity
+  player: PlayerPageIdentity
   playTimeTicks: number | null
   completedAdvancementCount: number
   unlockedRecipeCount: number
@@ -103,6 +103,22 @@ export interface PlayerPageDataByType {
   'player-achievements': PlayerAchievementsPageData
 }
 
+export type PlayerPageType = keyof PlayerPageDataByType
+
+export type StoredPlayerPageData = {
+  [K in PlayerPageType]: {
+    id: string
+    importId: string
+    playerKey: string
+    playerUuid: string | null
+    playerName: string | null
+    pageType: K
+    schemaVersion: number
+    generatedAt: number
+    data: PlayerPageDataByType[K]
+  }
+}[PlayerPageType]
+
 export const PLAYER_OVERVIEW_PAGE_SCHEMA = {
   type: 'player-overview',
   version: 1,
@@ -117,7 +133,6 @@ export const PLAYER_OVERVIEW_PAGE_SCHEMA = {
       label: 'Playtime',
       type: 'number',
       nullable: true,
-      description: 'Total recorded playtime in Minecraft ticks.',
     },
     completedAdvancementCount: {
       label: 'Completed advancements',

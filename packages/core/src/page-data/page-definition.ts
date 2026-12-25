@@ -1,7 +1,4 @@
-
-import type {
-  PageDataSchema,
-} from '../../../schemas/src/pages'
+import type { PageDataSchema } from '../../../schemas/src/pages'
 
 import type {
   PlayerPageContext,

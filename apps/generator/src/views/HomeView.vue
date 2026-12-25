@@ -1,4 +1,3 @@
-
 <script setup lang="ts">
 import { ref } from 'vue'
 import { Button } from '@oreui-web/vue/button'
@@ -8,6 +7,7 @@ import {
   importMinecraftData,
   type LocalImportSummary,
 } from '../importer/local-database'
+
 import {
   validateAdvancementsDirectory,
   validateLogsDirectory,
@@ -140,9 +140,11 @@ async function startImport() {
         importProgress.value = progress.message
       },
     )
+
     importProgress.value = ''
   } catch (error) {
     importProgress.value = ''
+
     importError.value =
       error instanceof Error
         ? error.message
@@ -282,7 +284,11 @@ async function startImport() {
               :disabled="validating.advancements || importing"
               @click="openDirectoryPicker('advancements')"
             >
-              {{ selectedDirectories.advancements.length > 0 ? 'Change folder' : 'Select folder' }}
+              {{
+                selectedDirectories.advancements.length > 0
+                  ? 'Change folder'
+                  : 'Select folder'
+              }}
             </Button>
 
             <Button
@@ -355,12 +361,12 @@ async function startImport() {
       </p>
 
       <p v-if="importResult" class="selected" role="status">
-        Import complete. Stored {{ importResult.playerCount.toLocaleString() }} players,
-        {{ importResult.statisticsEntries.toLocaleString() }} statistic entries,
-        {{ importResult.advancementEntries.toLocaleString() }} advancement and recipe entries.
-        Processed {{ importResult.logEntries.toLocaleString() }} log lines; stored
-        {{ importResult.logEventCount.toLocaleString() }} login/logout events and
-        {{ importResult.sessionCount.toLocaleString() }} sessions locally.
+        Import complete. Stored {{ importResult.playerCount.toLocaleString() }} UUID-based
+        players, {{ importResult.statisticsEntries.toLocaleString() }} statistic entries,
+        {{ importResult.advancementEntries.toLocaleString() }} advancement and recipe entries,
+        and {{ importResult.logEventCount.toLocaleString() }} login/logout events.
+        Generated {{ importResult.generatedPageCount.toLocaleString() }} page datasets for
+        {{ importResult.pagePlayerCount.toLocaleString() }} player identities.
       </p>
 
       <p v-if="importError" class="error" role="alert">

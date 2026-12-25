@@ -1,12 +1,12 @@
-
 import type {
   PlayerActivityPageData,
   PlayerAchievementsPageData,
   PlayerOverviewPageData,
   PlayerPageDataByType,
-  PlayerStatisticsPageData,
+  PlayerPageType,
   PlayerSessionRecord,
   PlayerStatisticRecord,
+  PageDataSchema,
   PlayerAdvancementRecord,
 } from '../../../schemas/src/pages'
 
@@ -89,32 +89,40 @@ function getLastActivityAt(
   return latest
 }
 
-async function getPlayerStatistics(
+function loadStatistics(
   context: PlayerPageContext,
   source: PlayerPageDataSource,
 ) {
-  return source.getPlayerStatistics(context.importId, context.playerUuid)
+  if (!context.uuid) return Promise.resolve([] as PlayerStatisticRecord[])
+
+  return source.getPlayerStatistics(context.importId, context.uuid)
 }
 
-async function getPlayerAdvancements(
+function loadAdvancements(
   context: PlayerPageContext,
   source: PlayerPageDataSource,
 ) {
-  return source.getPlayerAdvancements(context.importId, context.playerUuid)
+  if (!context.uuid) return Promise.resolve([] as PlayerAdvancementRecord[])
+
+  return source.getPlayerAdvancements(context.importId, context.uuid)
 }
 
-async function getPlayerSessions(
+function loadSessions(
   context: PlayerPageContext,
   source: PlayerPageDataSource,
 ) {
-  return source.getPlayerSessions(context.importId, context.playerName)
+  if (!context.name) return Promise.resolve([] as PlayerSessionRecord[])
+
+  return source.getPlayerSessions(context.importId, context.name)
 }
 
-async function getPlayerLogEvents(
+function loadLogEvents(
   context: PlayerPageContext,
   source: PlayerPageDataSource,
 ) {
-  return source.getPlayerLogEvents(context.importId, context.playerName)
+  if (!context.name) return Promise.resolve([] as import('../../../schemas/src/pages').PlayerLogEventRecord[])
+
+  return source.getPlayerLogEvents(context.importId, context.name)
 }
 
 export const PLAYER_PAGE_DEFINITIONS = {
@@ -122,18 +130,18 @@ export const PLAYER_PAGE_DEFINITIONS = {
     schema: PLAYER_OVERVIEW_PAGE_SCHEMA,
 
     resolvers: {
-      player: async ({ playerUuid, playerName }) => ({
-        uuid: playerUuid,
-        name: playerName,
+      player: async (context) => ({
+        key: context.key,
+        uuid: context.uuid,
+        name: context.name,
       }),
 
       playTimeTicks: async (context, source) => {
-        const statistics = await getPlayerStatistics(context, source)
-        return getPlayTimeTicks(statistics)
+        return getPlayTimeTicks(await loadStatistics(context, source))
       },
 
       completedAdvancementCount: async (context, source) => {
-        const advancements = await getPlayerAdvancements(context, source)
+        const advancements = await loadAdvancements(context, source)
 
         return advancements.filter(
           (record) => record.kind === 'advancement' && record.completed,
@@ -141,7 +149,7 @@ export const PLAYER_PAGE_DEFINITIONS = {
       },
 
       unlockedRecipeCount: async (context, source) => {
-        const advancements = await getPlayerAdvancements(context, source)
+        const advancements = await loadAdvancements(context, source)
 
         return advancements.filter(
           (record) => record.kind === 'recipe' && record.completed,
@@ -149,24 +157,21 @@ export const PLAYER_PAGE_DEFINITIONS = {
       },
 
       sessionCount: async (context, source) => {
-        const sessions = await getPlayerSessions(context, source)
-        return sessions.length
+        return (await loadSessions(context, source)).length
       },
 
       totalSessionDurationMs: async (context, source) => {
-        const sessions = await getPlayerSessions(context, source)
-        return getTotalSessionDuration(sessions)
+        return getTotalSessionDuration(await loadSessions(context, source))
       },
 
       longestSessionDurationMs: async (context, source) => {
-        const sessions = await getPlayerSessions(context, source)
-        return getLongestSessionDuration(sessions)
+        return getLongestSessionDuration(await loadSessions(context, source))
       },
 
       lastActivityAt: async (context, source) => {
         const [sessions, events] = await Promise.all([
-          getPlayerSessions(context, source),
-          getPlayerLogEvents(context, source),
+          loadSessions(context, source),
+          loadLogEvents(context, source),
         ])
 
         return getLastActivityAt(sessions, events)
@@ -174,26 +179,25 @@ export const PLAYER_PAGE_DEFINITIONS = {
     },
   }),
 
-  'player-statistics': definePage<PlayerStatisticsPageData>({
+  'player-statistics': definePage<PlayerPageDataByType['player-statistics']>({
     schema: PLAYER_STATISTICS_PAGE_SCHEMA,
 
     resolvers: {
-      statistics: getPlayerStatistics,
+      statistics: loadStatistics,
 
       categories: async (context, source) => {
-        const statistics = await getPlayerStatistics(context, source)
+        const statistics = await loadStatistics(context, source)
 
         return [...new Set(statistics.map((record) => record.category))]
           .sort((a, b) => a.localeCompare(b))
       },
 
       totalStatisticEntries: async (context, source) => {
-        const statistics = await getPlayerStatistics(context, source)
-        return statistics.length
+        return (await loadStatistics(context, source)).length
       },
 
       minedBlocks: async (context, source) => {
-        const statistics = await getPlayerStatistics(context, source)
+        const statistics = await loadStatistics(context, source)
 
         return statistics
           .filter((record) => record.category === 'minecraft:mined')
@@ -201,8 +205,7 @@ export const PLAYER_PAGE_DEFINITIONS = {
       },
 
       playTimeTicks: async (context, source) => {
-        const statistics = await getPlayerStatistics(context, source)
-        return getPlayTimeTicks(statistics)
+        return getPlayTimeTicks(await loadStatistics(context, source))
       },
     },
   }),
@@ -211,46 +214,43 @@ export const PLAYER_PAGE_DEFINITIONS = {
     schema: PLAYER_ACTIVITY_PAGE_SCHEMA,
 
     resolvers: {
-      sessions: getPlayerSessions,
-
-      logEvents: getPlayerLogEvents,
+      sessions: loadSessions,
+      logEvents: loadLogEvents,
 
       sessionCount: async (context, source) => {
-        const sessions = await getPlayerSessions(context, source)
-        return sessions.length
+        return (await loadSessions(context, source)).length
       },
 
       completedSessionCount: async (context, source) => {
-        const sessions = await getPlayerSessions(context, source)
+        const sessions = await loadSessions(context, source)
 
         return sessions.filter((session) => session.status === 'complete').length
       },
 
       totalSessionDurationMs: async (context, source) => {
-        const sessions = await getPlayerSessions(context, source)
-        return getTotalSessionDuration(sessions)
+        return getTotalSessionDuration(await loadSessions(context, source))
       },
 
       averageSessionDurationMs: async (context, source) => {
-        const sessions = await getPlayerSessions(context, source)
+        const sessions = await loadSessions(context, source)
         const durations = sessions
           .map((session) => session.durationMs)
           .filter((duration): duration is number => duration !== null)
 
         if (durations.length === 0) return null
 
-        return getTotalSessionDuration(sessions) / durations.length
+        return durations.reduce((total, duration) => total + duration, 0) /
+          durations.length
       },
 
       longestSessionDurationMs: async (context, source) => {
-        const sessions = await getPlayerSessions(context, source)
-        return getLongestSessionDuration(sessions)
+        return getLongestSessionDuration(await loadSessions(context, source))
       },
 
       unmatchedLogoutCount: async (context, source) => {
         const [sessions, events] = await Promise.all([
-          getPlayerSessions(context, source),
-          getPlayerLogEvents(context, source),
+          loadSessions(context, source),
+          loadLogEvents(context, source),
         ])
 
         const matchedLeaveIds = new Set(
@@ -272,7 +272,7 @@ export const PLAYER_PAGE_DEFINITIONS = {
 
     resolvers: {
       completedAdvancements: async (context, source) => {
-        const advancements = await getPlayerAdvancements(context, source)
+        const advancements = await loadAdvancements(context, source)
 
         return advancements.filter(
           (record) => record.kind === 'advancement' && record.completed,
@@ -280,7 +280,7 @@ export const PLAYER_PAGE_DEFINITIONS = {
       },
 
       incompleteAdvancements: async (context, source) => {
-        const advancements = await getPlayerAdvancements(context, source)
+        const advancements = await loadAdvancements(context, source)
 
         return advancements.filter(
           (record) => record.kind === 'advancement' && !record.completed,
@@ -288,7 +288,7 @@ export const PLAYER_PAGE_DEFINITIONS = {
       },
 
       unlockedRecipes: async (context, source) => {
-        const advancements = await getPlayerAdvancements(context, source)
+        const advancements = await loadAdvancements(context, source)
 
         return advancements.filter(
           (record) => record.kind === 'recipe' && record.completed,
@@ -296,7 +296,7 @@ export const PLAYER_PAGE_DEFINITIONS = {
       },
 
       completedAdvancementCount: async (context, source) => {
-        const advancements = await getPlayerAdvancements(context, source)
+        const advancements = await loadAdvancements(context, source)
 
         return advancements.filter(
           (record) => record.kind === 'advancement' && record.completed,
@@ -304,7 +304,7 @@ export const PLAYER_PAGE_DEFINITIONS = {
       },
 
       totalAdvancementCount: async (context, source) => {
-        const advancements = await getPlayerAdvancements(context, source)
+        const advancements = await loadAdvancements(context, source)
 
         return advancements.filter(
           (record) => record.kind === 'advancement',
@@ -312,7 +312,7 @@ export const PLAYER_PAGE_DEFINITIONS = {
       },
 
       unlockedRecipeCount: async (context, source) => {
-        const advancements = await getPlayerAdvancements(context, source)
+        const advancements = await loadAdvancements(context, source)
 
         return advancements.filter(
           (record) => record.kind === 'recipe' && record.completed,
@@ -321,10 +321,10 @@ export const PLAYER_PAGE_DEFINITIONS = {
     },
   }),
 } satisfies {
-  [K in keyof PlayerPageDataByType]: PageDefinition<PlayerPageDataByType[K]>
+  [K in PlayerPageType]: PageDefinition<PlayerPageDataByType[K]>
 }
 
-export type PlayerPageType = keyof typeof PLAYER_PAGE_DEFINITIONS
+export type { PlayerPageType }
 
 export async function resolvePlayerPage<K extends PlayerPageType>(
   pageType: K,
@@ -338,7 +338,7 @@ export async function resolvePlayerPage<K extends PlayerPageType>(
   return resolvePageData(definition, context, source)
 }
 
-export function getPlayerPageSchemas() {
+export function getPlayerPageSchemas(): PageDataSchema[] {
   return Object.values(PLAYER_PAGE_DEFINITIONS).map(
     (definition) => definition.schema,
   )

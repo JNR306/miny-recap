@@ -1,4 +1,3 @@
-
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -8,23 +7,24 @@ import {
 } from '../../../../../packages/core/src/page-data'
 
 import type {
-  PlayerAdvancementRecord,
-  PlayerLogEventRecord,
-  PlayerSessionRecord,
   PlayerStatisticRecord,
+  PlayerAdvancementRecord,
+  PlayerSessionRecord,
+  PlayerLogEventRecord,
 } from '../../../../../packages/schemas/src/pages'
 
 const context: PlayerPageContext = {
   importId: 'test-import',
-  playerUuid: '123e4567-e89b-12d3-a456-426614174000',
-  playerName: 'Steve',
+  key: 'uuid:123e4567-e89b-12d3-a456-426614174000',
+  uuid: '123e4567-e89b-12d3-a456-426614174000',
+  name: null,
 }
 
 const statistics: PlayerStatisticRecord[] = [
   {
     id: 'stat-1',
     importId: context.importId,
-    uuid: context.playerUuid,
+    uuid: context.uuid!,
     category: 'minecraft:custom',
     statistic: 'minecraft:play_time',
     value: 1200,
@@ -32,7 +32,7 @@ const statistics: PlayerStatisticRecord[] = [
   {
     id: 'stat-2',
     importId: context.importId,
-    uuid: context.playerUuid,
+    uuid: context.uuid!,
     category: 'minecraft:mined',
     statistic: 'minecraft:stone',
     value: 50,
@@ -43,7 +43,7 @@ const advancements: PlayerAdvancementRecord[] = [
   {
     id: 'adv-1',
     importId: context.importId,
-    uuid: context.playerUuid,
+    uuid: context.uuid!,
     advancement: 'minecraft:story/root',
     kind: 'advancement',
     completed: true,
@@ -52,7 +52,7 @@ const advancements: PlayerAdvancementRecord[] = [
   {
     id: 'adv-2',
     importId: context.importId,
-    uuid: context.playerUuid,
+    uuid: context.uuid!,
     advancement: 'minecraft:story/mine_stone',
     kind: 'advancement',
     completed: false,
@@ -61,7 +61,7 @@ const advancements: PlayerAdvancementRecord[] = [
   {
     id: 'recipe-1',
     importId: context.importId,
-    uuid: context.playerUuid,
+    uuid: context.uuid!,
     advancement: 'minecraft:recipes/building_blocks/stone',
     kind: 'recipe',
     completed: true,
@@ -184,7 +184,7 @@ const source: PlayerPageDataSource = {
 }
 
 describe('player page data definitions', () => {
-  it('resolves the player overview using the individual field resolvers', async () => {
+  it('resolves the overview page', async () => {
     const result = await resolvePlayerPage(
       'player-overview',
       context,
@@ -196,20 +196,20 @@ describe('player page data definitions', () => {
 
     expect(result.data).toMatchObject({
       player: {
-        uuid: context.playerUuid,
-        name: 'Steve',
+        uuid: context.uuid,
+        name: null,
       },
       playTimeTicks: 1200,
       completedAdvancementCount: 1,
       unlockedRecipeCount: 1,
-      sessionCount: 3,
-      totalSessionDurationMs: 90000,
-      longestSessionDurationMs: 60000,
-      lastActivityAt: 100000,
+      sessionCount: 0,
+      totalSessionDurationMs: 0,
+      longestSessionDurationMs: null,
+      lastActivityAt: null,
     })
   })
 
-  it('resolves statistics as a separate page type', async () => {
+  it('resolves statistics independently', async () => {
     const result = await resolvePlayerPage(
       'player-statistics',
       context,
@@ -235,5 +235,48 @@ describe('player page data definitions', () => {
     expect(result.data.totalAdvancementCount).toBe(2)
     expect(result.data.unlockedRecipeCount).toBe(1)
     expect(result.data.incompleteAdvancements).toHaveLength(1)
+  })
+
+  it('does not request UUID data for a log-only identity', async () => {
+    const logOnlyContext: PlayerPageContext = {
+      importId: context.importId,
+      key: 'name:steve',
+      uuid: null,
+      name: 'Steve',
+    }
+
+    let uuidDataRequests = 0
+    let sessionRequests = 0
+
+    const logOnlySource: PlayerPageDataSource = {
+      async getPlayerStatistics() {
+        uuidDataRequests += 1
+        return statistics
+      },
+
+      async getPlayerAdvancements() {
+        uuidDataRequests += 1
+        return advancements
+      },
+
+      async getPlayerSessions() {
+        sessionRequests += 1
+        return sessions
+      },
+
+      async getPlayerLogEvents() {
+        return events
+      },
+    }
+
+    const result = await resolvePlayerPage(
+      'player-activity',
+      logOnlyContext,
+      logOnlySource,
+    )
+
+    expect(uuidDataRequests).toBe(0)
+    expect(sessionRequests).toBeGreaterThan(0)
+    expect(result.data.sessions).toHaveLength(3)
   })
 })

@@ -1,15 +1,13 @@
-
 import type {
   PlayerAdvancementRecord,
   PlayerLogEventRecord,
   PlayerSessionRecord,
   PlayerStatisticRecord,
+  PlayerPageIdentity,
 } from '../../../schemas/src/pages'
 
-export interface PlayerPageContext {
+export interface PlayerPageContext extends PlayerPageIdentity {
   importId: string
-  playerUuid: string
-  playerName: string
 }
 
 export interface PlayerPageDataSource {
