@@ -14,6 +14,11 @@ import {
 } from '../importer/local-database'
 
 import {
+  clearLocalImportDatabase,
+  deleteLocalImportData,
+} from '../importer/local-database-cleanup'
+
+import {
   validateAdvancementsDirectory,
   validateLogsDirectory,
   validateStatisticsDirectory,
@@ -199,7 +204,13 @@ export const useGeneratorImportStore = defineStore('generator-import', () => {
     if (matchedPlayers.length === 0) {
       recapLinkNotice.value =
         'No UUID-backed player identities were found. Log-only identities cannot be matched reliably to statistics and advancements.'
+
+      progressPercent.value = 98
+      progressMessage.value = 'Removing imported source data from this browser...'
+      await deleteLocalImportData(importId)
+
       progressPercent.value = 100
+      progressMessage.value = 'No shareable stories were found. Temporary import data was removed.'
       return
     }
 
@@ -223,12 +234,18 @@ export const useGeneratorImportStore = defineStore('generator-import', () => {
         payloadSizeBytes: new TextEncoder().encode(encodedPayload).length,
       })
 
-      progressPercent.value = 90 + Math.round(((index + 1) / matchedPlayers.length) * 10)
+      progressPercent.value = 90 + Math.round(((index + 1) / matchedPlayers.length) * 7)
     }
 
     recapLinks.value = generatedLinks.sort((a, b) => a.name.localeCompare(b.name))
+
+    progressPercent.value = 98
+    progressMessage.value = 'Removing imported statistics, logs and intermediate data...'
+
+    await deleteLocalImportData(importId)
+
     progressPercent.value = 100
-    progressMessage.value = `Created ${generatedLinks.length.toLocaleString()} player stories.`
+    progressMessage.value = `Created ${generatedLinks.length.toLocaleString()} player stories. Temporary import data was removed.`
   }
 
   async function completeImport(importId: string, assignments: Record<string, string>) {
@@ -284,8 +301,16 @@ export const useGeneratorImportStore = defineStore('generator-import', () => {
 
     importing.value = true
     progressError.value = ''
+    progressHeading.value = 'Preparing import'
+    progressMessage.value = 'Removing data from previous generations...'
+    progressPercent.value = 0
 
     try {
+      await clearLocalImportDatabase()
+
+      progressHeading.value = 'Importing Minecraft data'
+      progressMessage.value = 'Reading the selected folders...'
+
       const preparedImport = await importMinecraftData(
         {
           statistics: selectedDirectories.value.statistics,
