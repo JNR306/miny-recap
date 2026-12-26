@@ -8,17 +8,14 @@ import {
 
 import {
   completePlayerMatching,
+  clearLocalImportDatabase,
+  deleteLocalImportData,
   getImportPageDataByType,
   importMinecraftData,
   type ImportProgress,
   type LocalImportSummary,
   type PreparedImportResult,
 } from '../importer/local-database'
-
-import {
-  clearLocalImportDatabase,
-  deleteLocalImportData,
-} from '../importer/local-database-cleanup'
 
 import {
   validateAdvancementsDirectory,
