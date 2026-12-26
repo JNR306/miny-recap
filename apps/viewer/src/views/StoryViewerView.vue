@@ -4,22 +4,18 @@ import { Button } from '@oreui-web/vue/button'
 
 import {
   decodePlayerStory,
-  type PlayerStoryPayload,
+  type DecodedPlayerStoryPayload,
+  type DecodedPlayerStorySlide,
+  type PlayerStorySlide,
 } from '../../../../packages/encoding/src'
 
-import WelcomeStory from '../components/stories/WelcomeStory.vue'
-import TopBlocksStory from '../components/stories/TopBlocksStory.vue'
-import LongestSessionStory from '../components/stories/LongestSessionStory.vue'
-import AchievementsStory from '../components/stories/AchievementsStory.vue'
+import { STORY_RENDERERS } from '../components/stories/story-registry'
 
-const payload = ref<PlayerStoryPayload | null>(null)
+const payload = ref<DecodedPlayerStoryPayload | null>(null)
 const activeIndex = ref(0)
 const slideProgress = ref(0)
 const loading = ref(true)
 const error = ref('')
-
-const currentSlide = computed(() => payload.value?.slides[activeIndex.value] ?? null)
-const playerName = computed(() => payload.value?.player.name?.trim() || 'Player')
 
 const STORY_WIDTH = 540
 const STORY_HEIGHT = 960
@@ -29,8 +25,47 @@ const viewportSize = ref({
   height: 0,
 })
 
+const playerName = computed(
+  () => payload.value?.player.name?.trim() || 'Player',
+)
+
+function isRenderableSlide(
+  slide: DecodedPlayerStorySlide,
+): slide is PlayerStorySlide {
+  return Object.prototype.hasOwnProperty.call(
+    STORY_RENDERERS,
+    slide.type,
+  )
+}
+
+const displayedSlides = computed(
+  () => payload.value?.slides.filter(isRenderableSlide) ?? [],
+)
+
+const currentSlide = computed(
+  () => displayedSlides.value[activeIndex.value] ?? null,
+)
+
+const currentRenderer = computed(() => {
+  const slide = currentSlide.value
+
+  if (!slide) return null
+
+  const renderer = STORY_RENDERERS[slide.type]
+
+  return {
+    component: renderer.component,
+    props: renderer.getProps(slide, playerName.value),
+  }
+})
+
 const storyScale = computed(() => {
-  if (viewportSize.value.width === 0 || viewportSize.value.height === 0) return 1
+  if (
+    viewportSize.value.width === 0 ||
+    viewportSize.value.height === 0
+  ) {
+    return 1
+  }
 
   return Math.max(
     0.1,
@@ -68,29 +103,34 @@ function startAutoplay() {
   clearAutoplay()
   slideProgress.value = 0
 
-  if (!payload.value) return
+  if (!currentSlide.value) return
 
   const startedAt = Date.now()
 
   autoplayInterval = window.setInterval(() => {
     const elapsed = Date.now() - startedAt
-    slideProgress.value = Math.min(100, (elapsed / 15_000) * 100)
+
+    slideProgress.value = Math.min(
+      100,
+      (elapsed / 15_000) * 100,
+    )
 
     if (elapsed >= 15_000) {
       clearAutoplay()
 
-      if (activeIndex.value < payload.value!.slides.length - 1) {
+      if (activeIndex.value < displayedSlides.value.length - 1) {
         activeIndex.value += 1
       }
     }
   }, 100)
 }
 
-watch([activeIndex, payload], startAutoplay)
+watch([activeIndex, displayedSlides], startAutoplay)
 
 function getSegmentProgress(index: number): number {
   if (index < activeIndex.value) return 100
   if (index === activeIndex.value) return slideProgress.value
+
   return 0
 }
 
@@ -101,9 +141,7 @@ function goToPrevious() {
 }
 
 function goToNext() {
-  const lastIndex = (payload.value?.slides.length ?? 1) - 1
-
-  if (activeIndex.value < lastIndex) {
+  if (activeIndex.value < displayedSlides.value.length - 1) {
     activeIndex.value += 1
   }
 }
@@ -114,7 +152,7 @@ function handleKeydown(event: KeyboardEvent) {
     goToPrevious()
   } else if (
     event.key === 'ArrowRight' &&
-    activeIndex.value < (payload.value?.slides.length ?? 1) - 1
+    activeIndex.value < displayedSlides.value.length - 1
   ) {
     event.preventDefault()
     goToNext()
@@ -125,15 +163,24 @@ async function loadStory() {
   clearAutoplay()
   loading.value = true
   error.value = ''
+  payload.value = null
+  activeIndex.value = 0
 
   try {
-    payload.value = await decodePlayerStory(window.location.hash)
-    activeIndex.value = 0
+    const decoded = await decodePlayerStory(window.location.hash)
+
+    if (!decoded.slides.some(isRenderableSlide)) {
+      throw new Error(
+        'This story does not contain any slides that this viewer can display.',
+      )
+    }
+
+    payload.value = decoded
   } catch (loadError) {
-    payload.value = null
-    error.value = loadError instanceof Error
-      ? loadError.message
-      : 'The player story could not be opened.'
+    error.value =
+      loadError instanceof Error
+        ? loadError.message
+        : 'The player story could not be opened.'
   } finally {
     loading.value = false
   }
@@ -179,8 +226,15 @@ onUnmounted(() => {
       <p>{{ error }}</p>
     </div>
 
-    <div v-else class="story-layout" :style="storyLayoutStyle">
-      <div v-if="activeIndex > 0" class="story-navigation previous-navigation">
+    <div
+      v-else
+      class="story-layout"
+      :style="storyLayoutStyle"
+    >
+      <div
+        v-if="activeIndex > 0"
+        class="story-navigation previous-navigation"
+      >
         <Button
           type="button"
           color="secondary"
@@ -190,7 +244,10 @@ onUnmounted(() => {
         >&lt;</Button>
       </div>
 
-      <div class="story-card-frame" :style="storyFrameStyle">
+      <div
+        class="story-card-frame"
+        :style="storyFrameStyle"
+      >
         <article
           :class="['story-card', `slide-${activeIndex}`]"
           :style="storyCardStyle"
@@ -199,11 +256,13 @@ onUnmounted(() => {
             class="story-progress"
             role="group"
             aria-label="Story progress"
-            :style="{ gridTemplateColumns: `repeat(${payload.slides.length}, minmax(0, 1fr))` }"
+            :style="{
+              gridTemplateColumns: `repeat(${displayedSlides.length}, minmax(0, 1fr))`,
+            }"
           >
             <div
-              v-for="(slide, index) in payload.slides"
-              :key="slide.type"
+              v-for="(slide, index) in displayedSlides"
+              :key="`${slide.type}-${index}`"
               class="story-progress-track"
               role="progressbar"
               :aria-label="`${slide.type} story progress`"
@@ -213,30 +272,17 @@ onUnmounted(() => {
             >
               <div
                 class="story-progress-fill"
-                :style="{ width: `${getSegmentProgress(index)}%` }"
+                :style="{
+                  width: `${getSegmentProgress(index)}%`,
+                }"
               />
             </div>
           </div>
 
-          <WelcomeStory
-            v-if="currentSlide.type === 'welcome'"
-            :slide="currentSlide"
-            :player-name="playerName"
-          />
-
-          <TopBlocksStory
-            v-else-if="currentSlide.type === 'top-5-blocks'"
-            :slide="currentSlide"
-          />
-
-          <LongestSessionStory
-            v-else-if="currentSlide.type === 'longest-session'"
-            :slide="currentSlide"
-          />
-
-          <AchievementsStory
-            v-else
-            :slide="currentSlide"
+          <component
+            v-if="currentRenderer"
+            :is="currentRenderer.component"
+            v-bind="currentRenderer.props"
           />
 
           <footer class="story-footer">
@@ -247,7 +293,7 @@ onUnmounted(() => {
       </div>
 
       <div
-        v-if="activeIndex < payload.slides.length - 1"
+        v-if="activeIndex < displayedSlides.length - 1"
         class="story-navigation next-navigation"
       >
         <Button
