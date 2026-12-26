@@ -28,8 +28,9 @@ export interface LocalImportSummary {
   sessionCount: number
   matchedSessions: number
   openSessions: number
+  unmatchedJoins: number
   unmatchedLeaves: number
-  deduplicatedEvents: number
+  invalidDurationSessions: number
   sourceFiles: number
 }
 

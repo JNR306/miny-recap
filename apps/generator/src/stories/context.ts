@@ -2,7 +2,7 @@ import {
   getPlayerAdvancements,
   getPlayerSessions,
   getPlayerStatistics,
-} from '../importer/local-database'
+} from '../importer'
 
 import type { StoryPlayerIdentity, StorySlideContext } from './types'
 

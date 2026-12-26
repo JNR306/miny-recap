@@ -8,7 +8,7 @@ import {
   getPlayerLogEvents,
   getPlayerSessions,
   getPlayerStatistics,
-} from '../importer/local-database'
+} from '../importer'
 
 function createPromiseCache<T>() {
   const entries = new Map<string, Promise<T>>()

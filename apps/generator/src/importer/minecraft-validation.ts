@@ -1,16 +1,13 @@
-
 import {
   compareLogFiles,
   getLogFilePath,
-  isLatestLogFile,
+  isSupportedLogArchive,
   processMinecraftLogFile,
 } from './minecraft-log-parser'
-
 import {
   reconstructPlayerSessions,
   type SessionEventInput,
 } from './session-reconstruction'
-
 import {
   getMinecraftPlayerUuid,
   inspectAdvancementDocument,
@@ -25,486 +22,249 @@ export interface DirectoryValidationResult {
   warning?: string
 }
 
-interface DirectoryInspection {
-  files: File[]
-  error?: string
+function pathOf(file: File): string {
+  const relativePath = (file as File & { webkitRelativePath?: string }).webkitRelativePath
+  return (relativePath || file.name).replace(/\\/g, '/')
 }
 
-const LOG_FILENAME_PATTERN =
-  /\.(?:log|json|jsonl|ndjson|txt)(?:\.\d+)?(?:\.gz)?$/i
+function filesInFolder(files: File[], folder: string, extension: string): File[] {
+  if (files.length === 0) throw new Error('No files were found in the selected folder.')
 
-function getRelativePath(file: File): string {
-  const path = (file as File & { webkitRelativePath?: string })
-    .webkitRelativePath
-
-  return (path || file.name).replace(/\\/g, '/')
-}
-
-function inspectDirectory(
-  files: File[],
-  expectedFolder: string,
-  isRelevantFile: (file: File) => boolean,
-): DirectoryInspection {
-  if (files.length === 0) {
-    return {
-      files: [],
-      error: 'No files were found in the selected folder.',
-    }
+  const paths = files.map(pathOf)
+  const roots = new Set(paths.map((path) => path.split('/')[0]?.toLowerCase()))
+  if (roots.size !== 1 || !roots.has(folder)) {
+    throw new Error(`Please select the Minecraft "${folder}" folder directly.`)
   }
 
-  const paths = files.map(getRelativePath)
-
-  if (paths.some((path) => path.length === 0)) {
-    return {
-      files: [],
-      error:
-        'The browser could not determine the selected folder structure. ' +
-        'Please use a current browser.',
-    }
-  }
-
-  const segments = paths.map((path) => path.split('/').filter(Boolean))
-  const rootNames = new Set(segments.map((parts) => parts[0] ?? ''))
-
-  if (rootNames.size !== 1) {
-    return {
-      files: [],
-      error:
-        'The selected files do not belong to one directory. Please select the folder directly.',
-    }
-  }
-
-  const rootName = [...rootNames][0] ?? ''
-
-  if (rootName.toLowerCase() !== expectedFolder) {
-    return {
-      files: [],
-      error:
-        `The selected folder is "${rootName}". ` +
-        `Please select the Minecraft "${expectedFolder}" folder directly.`,
-    }
-  }
-
-  const relevantFiles = files.filter((file) => {
-    const parts = getRelativePath(file).split('/').filter(Boolean)
-
-    return (
-      parts.length === 2 &&
-      parts[0]?.toLowerCase() === expectedFolder &&
-      parts[1] === file.name &&
-      isRelevantFile(file)
-    )
+  return files.filter((file) => {
+    const parts = pathOf(file).split('/')
+    return parts.length === 2 && parts[0]?.toLowerCase() === folder &&
+      parts[1] === file.name && file.name.toLowerCase().endsWith(extension)
   })
-
-  if (relevantFiles.length === 0) {
-    return {
-      files: [],
-      error:
-        `No expected files were found directly inside "${expectedFolder}/".`,
-    }
-  }
-
-  return { files: relevantFiles }
 }
 
-async function readJsonFile(
-  file: File,
-): Promise<Record<string, unknown>> {
-  return parseMinecraftJsonObject(await file.text(), file.name)
+function skippedWarning(type: string, skipped: string[]): string | undefined {
+  if (skipped.length === 0) return undefined
+  const rest = skipped.length > 1 ? ` and ${skipped.length - 1} more` : ''
+  return `${skipped.length} ${type} file(s) were skipped. Example: ${skipped[0]}${rest}.`
 }
 
-function createSkippedFilesWarning(
-  type: string,
-  skippedFiles: string[],
-): string | undefined {
-  if (skippedFiles.length === 0) return undefined
+function fileReadError(file: File, error: unknown): string {
+  const message = error instanceof Error ? error.message : ''
+  const withoutFileName = message.startsWith(`${file.name}: `)
+    ? message.slice(file.name.length + 2)
+    : message
 
-  const firstReason = skippedFiles[0] ?? 'Unknown file'
-  const additionalCount = skippedFiles.length - 1
-  const additionalText =
-    additionalCount > 0 ? ` and ${additionalCount} more` : ''
-
-  return (
-    `${skippedFiles.length} ${type} file(s) were skipped. ` +
-    `Example: ${firstReason}${additionalText}.`
-  )
+  return withoutFileName.includes('could not be parsed')
+    ? 'invalid JSON'
+    : withoutFileName || 'invalid JSON'
 }
 
-function createFailureDetails(skippedFiles: string[]): string {
-  if (skippedFiles.length === 0) return ''
-
-  const examples = skippedFiles.slice(0, 3).join(' | ')
-  const remaining = skippedFiles.length - 3
-  const additionalText =
-    remaining > 0 ? ` | and ${remaining} more` : ''
-
-  return ` Rejected files: ${examples}${additionalText}.`
+function failureDetails(skipped: string[]): string {
+  if (skipped.length === 0) return ''
+  const examples = skipped.slice(0, 3).join(' | ')
+  const rest = skipped.length > 3 ? ` | and ${skipped.length - 3} more` : ''
+  return ` Rejected files: ${examples}${rest}.`
 }
 
-function createValidationResult(
-  validFiles: File[],
-  summary: string,
-  warnings: string[],
-): DirectoryValidationResult {
-  return {
-    files: validFiles,
-    summary,
-    warning: warnings.length > 0 ? warnings.join(' ') : undefined,
-  }
-}
-
-export async function validateStatisticsDirectory(
-  files: File[],
-): Promise<DirectoryValidationResult> {
-  const directory = inspectDirectory(
-    files,
-    'stats',
-    (file) => file.name.toLowerCase().endsWith('.json'),
-  )
-
-  if (directory.error) {
-    return {
-      files: [],
-      summary: '',
-      error: directory.error,
-    }
-  }
-
-  const validFiles: File[] = []
-  const skippedFiles: string[] = []
-  let totalStatistics = 0
-
-  for (const file of directory.files) {
-    if (!getMinecraftPlayerUuid(file.name)) {
-      skippedFiles.push(`${file.name}: filename is not a UUID`)
-      continue
-    }
-
-    try {
-      const inspection = inspectStatisticsDocument(
-        await readJsonFile(file),
-      )
-
-      if (inspection.error) {
-        skippedFiles.push(`${file.name}: ${inspection.error}`)
-        continue
-      }
-
-      validFiles.push(file)
-      totalStatistics += inspection.statisticCount
-    } catch {
-      skippedFiles.push(`${file.name}: invalid JSON`)
-    }
-  }
-
-  if (validFiles.length === 0) {
-    return {
-      files: [],
-      summary: '',
-      error:
-        'No valid player statistics files were found. Each JSON file must be ' +
-        'named with a player UUID and contain a valid "stats" object.' +
-        createFailureDetails(skippedFiles),
-    }
-  }
-
-  const warnings: string[] = []
-  const skippedWarning = createSkippedFilesWarning(
-    'statistics',
-    skippedFiles,
-  )
-
-  if (skippedWarning) warnings.push(skippedWarning)
-
-  if (totalStatistics === 0) {
-    warnings.push(
-      'The valid files contain no recorded statistic entries.',
-    )
-  }
-
-  return createValidationResult(
-    validFiles,
-    `Validated ${validFiles.length} player statistics file(s) with ` +
-      `${totalStatistics.toLocaleString()} recorded statistic entries.`,
-    warnings,
-  )
-}
-
-export async function validateAdvancementsDirectory(
-  files: File[],
-): Promise<DirectoryValidationResult> {
-  const directory = inspectDirectory(
-    files,
-    'advancements',
-    (file) => file.name.toLowerCase().endsWith('.json'),
-  )
-
-  if (directory.error) {
-    return {
-      files: [],
-      summary: '',
-      error: directory.error,
-    }
-  }
-
-  const validFiles: File[] = []
-  const skippedFiles: string[] = []
-
-  let completedAdvancements = 0
-  let recipeEntries = 0
-  let completedRecipes = 0
-
-  for (const file of directory.files) {
-    if (!getMinecraftPlayerUuid(file.name)) {
-      skippedFiles.push(`${file.name}: filename is not a UUID`)
-      continue
-    }
-
-    try {
-      const inspection = inspectAdvancementDocument(
-        await readJsonFile(file),
-      )
-
-      if (inspection.error) {
-        skippedFiles.push(`${file.name}: ${inspection.error}`)
-        continue
-      }
-
-      validFiles.push(file)
-      completedAdvancements += inspection.completedCount
-      recipeEntries += inspection.recipeEntryCount
-      completedRecipes += inspection.completedRecipeCount
-    } catch {
-      skippedFiles.push(`${file.name}: invalid JSON`)
-    }
-  }
-
-  if (validFiles.length === 0) {
-    return {
-      files: [],
-      summary: '',
-      error:
-        'No valid player advancement files were found. Each JSON file must be ' +
-        'named with a player UUID and contain valid advancement progress data.' +
-        createFailureDetails(skippedFiles),
-    }
-  }
-
-  const warnings: string[] = []
-  const skippedWarning = createSkippedFilesWarning(
-    'advancement',
-    skippedFiles,
-  )
-
-  if (skippedWarning) warnings.push(skippedWarning)
-
-  if (completedAdvancements === 0 && completedRecipes === 0) {
-    warnings.push(
-      'No completed advancements or recipe unlocks were found.',
-    )
-  }
-
-  return createValidationResult(
-    validFiles,
-    `Validated ${validFiles.length} player advancement file(s): ` +
-      `${completedAdvancements.toLocaleString()} completed advancements, ` +
-      `${recipeEntries.toLocaleString()} recipe entries ` +
-      `(${completedRecipes.toLocaleString()} unlocked).`,
-    warnings,
-  )
-}
-
-function pluralize(
-  value: number,
-  singular: string,
-  plural: string,
-): string {
+function count(value: number, singular: string, plural = `${singular}s`): string {
   return `${value.toLocaleString()} ${value === 1 ? singular : plural}`
 }
 
-export async function validateLogsDirectory(
-  files: File[],
-): Promise<DirectoryValidationResult> {
-  const directory = inspectDirectory(
-    files,
-    'logs',
-    (file) =>
-      LOG_FILENAME_PATTERN.test(file.name) &&
-      !isLatestLogFile(file),
-  )
+function result(files: File[], summary: string, warning?: string): DirectoryValidationResult {
+  return { files, summary, warning }
+}
 
-  if (directory.error) {
-    return {
-      files: [],
-      summary: '',
-      error: directory.error,
+async function readJson(file: File): Promise<Record<string, unknown>> {
+  return parseMinecraftJsonObject(await file.text(), file.name)
+}
+
+export async function validateStatisticsDirectory(files: File[]): Promise<DirectoryValidationResult> {
+  let candidates: File[]
+  try {
+    candidates = filesInFolder(files, 'stats', '.json')
+  } catch (error) {
+    return { files: [], summary: '', error: (error as Error).message }
+  }
+
+  const valid: File[] = []
+  const skipped: string[] = []
+  let entries = 0
+
+  for (const file of candidates) {
+    if (!getMinecraftPlayerUuid(file.name)) {
+      skipped.push(`${file.name}: filename is not a UUID`)
+      continue
+    }
+
+    try {
+      const inspection = inspectStatisticsDocument(await readJson(file))
+      if (inspection.error) skipped.push(`${file.name}: ${inspection.error}`)
+      else {
+        valid.push(file)
+        entries += inspection.statisticCount
+      }
+    } catch (error) {
+      skipped.push(`${file.name}: ${fileReadError(file, error)}`)
     }
   }
 
-  // Archive order is YYYY-MM-DD first, then the numeric file suffix.
-  // latest.log and equivalent latest files have already been excluded.
-  const sortedFiles = [...directory.files].sort(compareLogFiles)
+  if (valid.length === 0) {
+    return {
+      files: [],
+      summary: '',
+      error: 'No valid player statistics files were found. Each JSON file must be named with a player UUID and contain a valid "stats" object.' + failureDetails(skipped),
+    }
+  }
 
-  const validFiles: File[] = []
-  const skippedFiles: string[] = []
-  const allEvents: SessionEventInput[] = []
+  const warnings = [skippedWarning('statistics', skipped)]
+  if (entries === 0) warnings.push('The valid files contain no recorded statistic entries.')
+  return result(valid,
+    `Validated ${valid.length} player statistics file(s) with ${count(entries, 'recorded statistic entry', 'recorded statistic entries')}.`,
+    warnings.filter(Boolean).join(' ') || undefined,
+  )
+}
 
-  let totalTimestampedEntries = 0
-  let totalNonTimestampedEntries = 0
-  let nextEventOrder = 0
+export async function validateAdvancementsDirectory(files: File[]): Promise<DirectoryValidationResult> {
+  let candidates: File[]
+  try {
+    candidates = filesInFolder(files, 'advancements', '.json')
+  } catch (error) {
+    return { files: [], summary: '', error: (error as Error).message }
+  }
 
-  for (const [fileIndex, file] of sortedFiles.entries()) {
-    const fileEvents: SessionEventInput[] = []
+  const valid: File[] = []
+  const skipped: string[] = []
+  let completed = 0
+  let recipes = 0
+  let unlockedRecipes = 0
+
+  for (const file of candidates) {
+    if (!getMinecraftPlayerUuid(file.name)) {
+      skipped.push(`${file.name}: filename is not a UUID`)
+      continue
+    }
+
+    try {
+      const inspection = inspectAdvancementDocument(await readJson(file))
+      if (inspection.error) skipped.push(`${file.name}: ${inspection.error}`)
+      else {
+        valid.push(file)
+        completed += inspection.completedCount
+        recipes += inspection.recipeEntryCount
+        unlockedRecipes += inspection.completedRecipeCount
+      }
+    } catch (error) {
+      skipped.push(`${file.name}: ${fileReadError(file, error)}`)
+    }
+  }
+
+  if (valid.length === 0) {
+    return {
+      files: [],
+      summary: '',
+      error: 'No valid player advancement files were found. Each JSON file must be named with a player UUID and contain valid advancement progress data.' + failureDetails(skipped),
+    }
+  }
+
+  const warnings = [skippedWarning('advancement', skipped)]
+  if (completed === 0 && unlockedRecipes === 0) {
+    warnings.push('No completed advancements or recipe unlocks were found.')
+  }
+
+  return result(valid,
+    `Validated ${valid.length} player advancement file(s): ${completed.toLocaleString()} completed advancements, ${recipes.toLocaleString()} recipe entries (${unlockedRecipes.toLocaleString()} unlocked).`,
+    warnings.filter(Boolean).join(' ') || undefined,
+  )
+}
+
+export async function validateLogsDirectory(files: File[]): Promise<DirectoryValidationResult> {
+  let archives: File[]
+  try {
+    if (files.length === 0) throw new Error('No files were found in the selected folder.')
+    const paths = files.map(pathOf)
+    const roots = new Set(paths.map((path) => path.split('/')[0]?.toLowerCase()))
+    if (roots.size !== 1 || !roots.has('logs')) {
+      throw new Error('Please select the Minecraft "logs" folder directly.')
+    }
+    archives = files.filter((file) => {
+      const parts = pathOf(file).split('/')
+      return parts.length === 2 && parts[0]?.toLowerCase() === 'logs' && isSupportedLogArchive(file)
+    }).sort(compareLogFiles)
+    if (archives.length === 0) {
+      throw new Error(
+        'No supported log archives were found. Filenames must use the format YYYY-MM-DD-N.log.gz and be directly inside "logs/".',
+      )
+    }
+  } catch (error) {
+    return { files: [], summary: '', error: (error as Error).message }
+  }
+
+  const valid: File[] = []
+  const skipped: string[] = []
+  const events: SessionEventInput[] = []
+  let timestamped = 0
+  let withoutTimestamp = 0
+  let order = 0
+
+  for (const file of archives) {
     const sourceFile = getLogFilePath(file)
-
+    const fileEvents: SessionEventInput[] = []
     try {
       const analysis = await processMinecraftLogFile(
         file,
-        {
-          name: file.name,
-          lastModified: file.lastModified,
-          path: sourceFile,
-        },
-        file.name.toLowerCase().endsWith('.gz'),
+        { name: file.name, path: sourceFile },
+        true,
         (line) => {
           if (line.player && line.eventType) {
             fileEvents.push({
-              id: JSON.stringify([
-                'validation',
-                fileIndex,
-                line.lineNumber,
-              ]),
+              id: JSON.stringify([sourceFile, line.lineNumber]),
               player: line.player,
               eventType: line.eventType,
               timestamp: line.timestamp,
               timestampEstimated: line.timestampEstimated,
-              order: nextEventOrder,
+              order: order++,
               message: line.message,
               sourceFile,
               lineNumber: line.lineNumber,
             })
-
-            nextEventOrder += 1
           }
         },
       )
-
-      if (analysis.recognizedEntries === 0) {
-        throw new Error(
-          'No recognisable Minecraft server log entries were found.',
-        )
-      }
-
-      totalTimestampedEntries += analysis.timestampedEntries
-      totalNonTimestampedEntries += analysis.nonTimestampedEntries
-
-      allEvents.push(...fileEvents)
-      validFiles.push(file)
+      if (analysis.recognizedEntries === 0) throw new Error('No Minecraft log entries were recognized.')
+      timestamped += analysis.timestampedEntries
+      withoutTimestamp += analysis.nonTimestampedEntries
+      events.push(...fileEvents)
+      valid.push(file)
     } catch (error) {
-      const reason =
-        error instanceof Error
-          ? error.message
-          : 'could not read the log file'
-
-      skippedFiles.push(`${file.name}: ${reason}`)
+      skipped.push(`${file.name}: ${(error as Error).message || 'could not read the archive'}`)
     }
   }
 
-  if (validFiles.length === 0) {
+  if (valid.length === 0) {
     return {
       files: [],
       summary: '',
-      error:
-        'No readable Minecraft server log files were found. Check that the selected ' +
-        'files contain Minecraft server logs and that compressed archives are valid gzip files.' +
-        createFailureDetails(skippedFiles),
+      error: 'No readable Minecraft server log archives were found. Check that the selected files are valid gzip archives.' + failureDetails(skipped),
     }
   }
 
-  const sessions = reconstructPlayerSessions(
-    'validation',
-    allEvents,
-  )
-
-  const warnings: string[] = []
-
-  const skippedWarning = createSkippedFilesWarning(
-    'log',
-    skippedFiles,
-  )
-
-  if (skippedWarning) warnings.push(skippedWarning)
-
-  if (totalTimestampedEntries === 0) {
-    warnings.push(
-      'No timestamps could be extracted. Events were ordered by archive filename and line position; ' +
-        'accurate session durations cannot be calculated.',
-    )
+  const sessions = reconstructPlayerSessions('validation', events)
+  const warnings = [skippedWarning('log', skipped)]
+  if (timestamped === 0) {
+    warnings.push('No timestamps could be extracted. Events are ordered by archive filename and line position; session durations are unavailable.')
   }
+  if (sessions.unmatchedJoins > 0) warnings.push(`${count(sessions.unmatchedJoins, 'join')} had no matching leave in the selected archives.`)
+  if (sessions.unmatchedLeaves > 0) warnings.push(`${count(sessions.unmatchedLeaves, 'leave')} had no preceding join in the selected archives.`)
+  if (sessions.invalidDurationSessions > 0) warnings.push(`${count(sessions.invalidDurationSessions, 'session')} had timestamps in reverse order; durations are unavailable.`)
 
-  if (sessions.rejectedOutOfOrderSessions > 0) {
-    warnings.push(
-      `${pluralize(
-        sessions.rejectedOutOfOrderSessions,
-        'join/leave pair has',
-        'join/leave pairs have',
-      )} timestamps in the wrong order. The sessions remain matched, but their durations are unavailable.`,
-    )
-  }
+  const summary = `Validated ${count(valid.length, 'log archive')}: ` +
+    `${count(timestamped, 'timestamped entry', 'timestamped entries')} and ` +
+    `${count(withoutTimestamp, 'non-timestamped entry', 'non-timestamped entries')}. ` +
+    `${count(sessions.joins, 'join')}, ${count(sessions.leaves, 'leave')}; ` +
+    `${count(sessions.matchedSessions, 'matched session')}, ` +
+    `${count(sessions.unmatchedJoins, 'unmatched join')}, ` +
+    `${count(sessions.unmatchedLeaves, 'unmatched leave')}.`
 
-  if (sessions.unmatchedJoins > 0) {
-    warnings.push(
-      `${pluralize(
-        sessions.unmatchedJoins,
-        'join has',
-        'joins have',
-      )} no matching leave in the selected archives.`,
-    )
-  }
-
-  if (sessions.unmatchedLeaves > 0) {
-    warnings.push(
-      `${pluralize(
-        sessions.unmatchedLeaves,
-        'leave has',
-        'leaves have',
-      )} no preceding join in the selected archives.`,
-    )
-  }
-
-  const summary =
-    `Validated ${validFiles.length} log file(s): ` +
-    `${pluralize(
-      totalTimestampedEntries,
-      'timestamped entry',
-      'timestamped entries',
-    )} and ` +
-    `${pluralize(
-      totalNonTimestampedEntries,
-      'non-timestamped entry',
-      'non-timestamped entries',
-    )}. ` +
-    `${pluralize(sessions.joins, 'join', 'joins')}, ` +
-    `${pluralize(sessions.leaves, 'leave', 'leaves')}; ` +
-    `${pluralize(
-      sessions.matchedSessions,
-      'matched session',
-      'matched sessions',
-    )}, ` +
-    `${pluralize(
-      sessions.unmatchedJoins,
-      'unmatched join',
-      'unmatched joins',
-    )}, ` +
-    `${pluralize(
-      sessions.unmatchedLeaves,
-      'unmatched leave',
-      'unmatched leaves',
-    )}.`
-
-  return createValidationResult(
-    validFiles,
-    summary,
-    warnings,
-  )
+  return result(valid, summary, warnings.filter(Boolean).join(' ') || undefined)
 }

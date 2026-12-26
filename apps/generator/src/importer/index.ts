@@ -1,5 +1,3 @@
-// Public import facade. Keep application imports stable while the actual
-// implementation lives in focused database, import, and query modules.
 export type {
   AdvancementCriterionRecord,
   AdvancementRecord,
@@ -20,15 +18,9 @@ export type {
 
 export type { PlayerSessionRecord } from './session-reconstruction'
 
-export {
-  clearLocalImportDatabase,
-  deleteLocalImportData,
-} from './indexed-db'
-
-export {
-  completePlayerMatching,
-  importMinecraftData,
-} from './minecraft-import'
+export { clearLocalImportDatabase, deleteLocalImportData } from './indexed-db'
+export { importMinecraftData } from './minecraft-import'
+export { completePlayerMatching } from './minecraft-player-pages'
 
 export {
   getImportLogEvents,

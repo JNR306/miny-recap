@@ -1,4 +1,3 @@
-
 export interface ParsedStatisticEntry {
   category: string
   statistic: string
@@ -26,249 +25,101 @@ export interface AdvancementDocumentInspection {
   error?: string
 }
 
-const UUID_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const RESOURCE_LOCATION_PATTERN = /^[a-z0-9_.-]+:[a-z0-9_./-]+$/
+const UUID_FILE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json$/i
+const RESOURCE = /^[a-z0-9_.-]+:[a-z0-9_./-]+$/
 
 export function getMinecraftPlayerUuid(fileName: string): string | null {
-  const match = fileName.match(
-    /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json$/i,
-  )
-  return match && UUID_PATTERN.test(match[1]!) ? match[1]!.toLowerCase() : null
+  const match = fileName.match(UUID_FILE)
+  return match?.[1]?.toLowerCase() ?? null
 }
 
-export function parseMinecraftJsonObject(
-  content: string,
-  fileName: string,
-): Record<string, unknown> {
-  let parsed: unknown
-
+export function parseMinecraftJsonObject(content: string, fileName: string): Record<string, unknown> {
+  let value: unknown
   try {
-    parsed = JSON.parse(content)
+    value = JSON.parse(content)
   } catch {
     throw new Error(`${fileName}: The selected JSON file could not be parsed.`)
   }
-
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    throw new Error(`${fileName}: Expected a JSON object at the file root.`)
-  }
-
-  return parsed as Record<string, unknown>
+  if (!isRecord(value)) throw new Error(`${fileName}: Expected a JSON object at the file root.`)
+  return value
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function validateDataVersion(data: Record<string, unknown>): string | null {
-  if (
-    data.DataVersion !== undefined &&
-    (!Number.isSafeInteger(data.DataVersion) ||
-      (data.DataVersion as number) < 0)
-  ) {
-    return '"DataVersion" must be a nonnegative integer when present.'
-  }
-
-  return null
+function dataVersionError(data: Record<string, unknown>): string | undefined {
+  const value = data.DataVersion
+  return value === undefined || (Number.isSafeInteger(value) && (value as number) >= 0)
+    ? undefined
+    : '"DataVersion" must be a nonnegative integer when present.'
 }
 
-export function inspectStatisticsDocument(
-  data: unknown,
-): StatisticsDocumentInspection {
-  const invalid = (error: string): StatisticsDocumentInspection => ({
-    entries: [],
-    statisticCount: 0,
-    error,
-  })
+function validDateTime(year: number, month: number, day: number, hour: number, minute: number, second: number): boolean {
+  if (year < 1 || year > 9999 || month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) return false
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+  return day >= 1 && day <= days[month - 1]!
+}
 
-  if (!isRecord(data)) {
-    return invalid('The JSON root must be an object.')
+function validOffset(hour: string, minute: string): boolean {
+  return Number(hour) <= 23 && Number(minute) <= 59
+}
+
+function validCriterionTimestamp(value: unknown): boolean {
+  if (value === null) return true
+  if (typeof value !== 'string' || value.trim() === '') return false
+
+  const timestamp = value.trim()
+  const minecraft = timestamp.match(/^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2}) ([+-])(\d{2})(\d{2})$/)
+  if (minecraft) {
+    return validDateTime(
+      Number(minecraft[1]), Number(minecraft[2]), Number(minecraft[3]),
+      Number(minecraft[4]), Number(minecraft[5]), Number(minecraft[6]),
+    ) && validOffset(minecraft[8]!, minecraft[9]!)
   }
 
-  const versionError = validateDataVersion(data)
+  const iso = timestamp.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-](\d{2}):(\d{2}))$/)
+  if (!iso) return false
+  return validDateTime(
+    Number(iso[1]), Number(iso[2]), Number(iso[3]),
+    Number(iso[4]), Number(iso[5]), Number(iso[6]),
+  ) && (iso[7] === 'Z' || validOffset(iso[8]!, iso[9]!))
+}
+
+export function inspectStatisticsDocument(data: unknown): StatisticsDocumentInspection {
+  const invalid = (error: string): StatisticsDocumentInspection => ({ entries: [], statisticCount: 0, error })
+  if (!isRecord(data)) return invalid('The JSON root must be an object.')
+  const versionError = dataVersionError(data)
   if (versionError) return invalid(versionError)
-
-  if (!isRecord(data.stats)) {
-    return invalid('The required "stats" object is missing or invalid.')
-  }
+  if (!isRecord(data.stats)) return invalid('The required "stats" object is missing or invalid.')
 
   const entries: ParsedStatisticEntry[] = []
-
-  for (const [category, statistics] of Object.entries(data.stats)) {
-    if (!RESOURCE_LOCATION_PATTERN.test(category)) {
-      return invalid(`Invalid statistics category "${category}".`)
-    }
-
-    if (!isRecord(statistics)) {
-      return invalid(`Statistics category "${category}" must be an object.`)
-    }
-
-    for (const [statistic, value] of Object.entries(statistics)) {
-      if (!RESOURCE_LOCATION_PATTERN.test(statistic)) {
-        return invalid(`Invalid statistic identifier "${statistic}".`)
+  for (const [category, stats] of Object.entries(data.stats)) {
+    if (!RESOURCE.test(category)) return invalid(`Invalid statistics category "${category}".`)
+    if (!isRecord(stats)) return invalid(`Statistics category "${category}" must be an object.`)
+    for (const [statistic, value] of Object.entries(stats)) {
+      if (!RESOURCE.test(statistic)) return invalid(`Invalid statistic identifier "${statistic}".`)
+      if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+        return invalid(`Statistic "${statistic}" must have a nonnegative integer value.`)
       }
-
-      if (
-        typeof value !== 'number' ||
-        !Number.isSafeInteger(value) ||
-        value < 0
-      ) {
-        return invalid(
-          `Statistic "${statistic}" must have a nonnegative integer value.`,
-        )
-      }
-
       entries.push({ category, statistic, value })
     }
   }
-
   return { entries, statisticCount: entries.length }
 }
 
-function isValidDateTime(
-  year: number,
-  month: number,
-  day: number,
-  hour: number,
-  minute: number,
-  second: number,
-): boolean {
-  if (
-    year < 1 ||
-    year > 9999 ||
-    month < 1 ||
-    month > 12 ||
-    hour < 0 ||
-    hour > 23 ||
-    minute < 0 ||
-    minute > 59 ||
-    second < 0 ||
-    second > 59
-  ) {
-    return false
-  }
-
-  const leapYear =
-    year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)
-
-  const daysInMonth = [
-    31,
-    leapYear ? 29 : 28,
-    31,
-    30,
-    31,
-    30,
-    31,
-    31,
-    30,
-    31,
-    30,
-    31,
-  ]
-
-  return day >= 1 && day <= daysInMonth[month - 1]!
-}
-
-function isValidAdvancementTimestamp(value: unknown): boolean {
-  if (value === null) return true
-  if (typeof value !== 'string' || value.trim().length === 0) return false
-
-  const timestamp = value.trim()
-
-  // Minecraft Java Edition writes criterion dates with SimpleDateFormat:
-  // yyyy-MM-dd HH:mm:ss Z (for example: 2026-12-20 12:30:00 +0100).
-  // This is not an ECMAScript date-time string, so Date.parse() is not
-  // portable across browsers. Parse and validate the fields explicitly.
-  const minecraftMatch = timestamp.match(
-    /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2}) ([+-])(\d{2})(\d{2})$/,
-  )
-
-  if (minecraftMatch) {
-    const [
-      ,
-      year,
-      month,
-      day,
-      hour,
-      minute,
-      second,
-      ,
-      offsetHour,
-      offsetMinute,
-    ] = minecraftMatch
-
-    return (
-      isValidDateTime(
-        Number(year),
-        Number(month),
-        Number(day),
-        Number(hour),
-        Number(minute),
-        Number(second),
-      ) &&
-      Number(offsetHour) <= 23 &&
-      Number(offsetMinute) <= 59
-    )
-  }
-
-  // Also accept explicit ISO-8601 timestamps from compatible exporters.
-  const isoMatch = timestamp.match(
-    /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-](\d{2}):(\d{2}))$/,
-  )
-
-  if (!isoMatch) return false
-
-  const [
-    ,
-    year,
-    month,
-    day,
-    hour,
-    minute,
-    second,
-    zone,
-    offsetHour,
-    offsetMinute,
-  ] = isoMatch
-
-  return (
-    isValidDateTime(
-      Number(year),
-      Number(month),
-      Number(day),
-      Number(hour),
-      Number(minute),
-      Number(second),
-    ) &&
-    (zone === 'Z' ||
-      (Number(offsetHour) <= 23 && Number(offsetMinute) <= 59))
-  )
-}
-
-function isRecipeUnlock(advancementId: string): boolean {
-  const separator = advancementId.indexOf(':')
-  if (separator === -1) return false
-
-  const path = advancementId.slice(separator + 1)
+function isRecipe(advancement: string): boolean {
+  const path = advancement.slice(advancement.indexOf(':') + 1)
   return path === 'recipes' || path.startsWith('recipes/')
 }
 
-export function inspectAdvancementDocument(
-  data: unknown,
-): AdvancementDocumentInspection {
+export function inspectAdvancementDocument(data: unknown): AdvancementDocumentInspection {
   const invalid = (error: string): AdvancementDocumentInspection => ({
-    entries: [],
-    completedCount: 0,
-    recipeEntryCount: 0,
-    completedRecipeCount: 0,
-    error,
+    entries: [], completedCount: 0, recipeEntryCount: 0, completedRecipeCount: 0, error,
   })
-
-  if (!isRecord(data)) {
-    return invalid('The JSON root must be an object.')
-  }
-
-  const versionError = validateDataVersion(data)
+  if (!isRecord(data)) return invalid('The JSON root must be an object.')
+  const versionError = dataVersionError(data)
   if (versionError) return invalid(versionError)
 
   const entries: ParsedAdvancementEntry[] = []
@@ -276,52 +127,28 @@ export function inspectAdvancementDocument(
   let recipeEntryCount = 0
   let completedRecipeCount = 0
 
-  for (const [advancement, progressValue] of Object.entries(data)) {
+  for (const [advancement, progress] of Object.entries(data)) {
     if (advancement === 'DataVersion') continue
+    if (!RESOURCE.test(advancement)) return invalid(`Invalid advancement identifier "${advancement}".`)
+    if (!isRecord(progress)) return invalid(`Progress for "${advancement}" must be an object.`)
+    if (!isRecord(progress.criteria)) return invalid(`The "criteria" object for "${advancement}" is missing or invalid.`)
+    if (typeof progress.done !== 'boolean') return invalid(`The "done" field for "${advancement}" must be a boolean.`)
 
-    if (!RESOURCE_LOCATION_PATTERN.test(advancement)) {
-      return invalid(`Invalid advancement identifier "${advancement}".`)
-    }
-
-    if (!isRecord(progressValue)) {
-      return invalid(`Progress for "${advancement}" must be an object.`)
-    }
-
-    if (!isRecord(progressValue.criteria)) {
-      return invalid(
-        `The "criteria" object for "${advancement}" is missing or invalid.`,
-      )
-    }
-
-    if (typeof progressValue.done !== 'boolean') {
-      return invalid(`The "done" field for "${advancement}" must be a boolean.`)
-    }
-
-    const criteria = progressValue.criteria
-
-    for (const [criterion, timestamp] of Object.entries(criteria)) {
-      if (!criterion.trim() || !isValidAdvancementTimestamp(timestamp)) {
+    for (const [criterion, timestamp] of Object.entries(progress.criteria)) {
+      if (!criterion.trim() || !validCriterionTimestamp(timestamp)) {
         return invalid(`The criteria timestamps for "${advancement}" are invalid.`)
       }
     }
 
-    const kind = isRecipeUnlock(advancement) ? 'recipe' : 'advancement'
-    const completed = progressValue.done
-
-    entries.push({ advancement, kind, completed, criteria })
-
-    if (kind === 'recipe') {
+    const recipe = isRecipe(advancement)
+    entries.push({ advancement, kind: recipe ? 'recipe' : 'advancement', completed: progress.done, criteria: progress.criteria })
+    if (recipe) {
       recipeEntryCount += 1
-      if (completed) completedRecipeCount += 1
-    } else if (completed) {
+      if (progress.done) completedRecipeCount += 1
+    } else if (progress.done) {
       completedCount += 1
     }
   }
 
-  return {
-    entries,
-    completedCount,
-    recipeEntryCount,
-    completedRecipeCount,
-  }
+  return { entries, completedCount, recipeEntryCount, completedRecipeCount }
 }

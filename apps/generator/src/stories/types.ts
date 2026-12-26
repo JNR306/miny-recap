@@ -3,7 +3,7 @@ import type { PlayerStorySlide } from '../../../../packages/encoding/src'
 import type {
   AdvancementRecord,
   StatisticRecord,
-} from '../importer/local-database'
+} from '../importer'
 
 import type { PlayerSessionRecord } from '../importer/session-reconstruction'
 
